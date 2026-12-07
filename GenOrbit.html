@@ -833,6 +833,20 @@ input[type=radio], input[type=checkbox] { accent-color: var(--violet); margin: 0
 .name-form input { width: 132px; font-size: 12.5px; }
 .gene-matrix-opts .heat-lab { display: inline-flex; align-items: center; gap: 6px; }
 .gene-matrix-opts .heat-lab select { width: auto; }
+
+/* ---------- genes labelled in box plots by a click ---------- */
+svg.markable .gene-dots circle { cursor: pointer; }
+svg.markable .gene-mark-lab { cursor: pointer; }
+.mark-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0 4px; }
+.mark-chip { display: inline-flex; align-items: center; gap: 2px; padding: 1px 4px 1px 9px; border: 1px solid var(--line-2); border-radius: 999px; font-size: 12.5px; }
+.mark-chip .link-btn { font-size: 12.5px; }
+.mark-chip .chip-x { border: 0; background: none; color: var(--ink-3); font-size: 15px; line-height: 1; padding: 2px 5px; border-radius: 999px; cursor: pointer; }
+.mark-chip .chip-x:hover, .mark-chip .chip-x:focus-visible { color: var(--ink); background: var(--panel-2); }
+.mark-hint { margin: 4px 0; }
+td.mark-cell { text-align: center; width: 1%; }
+.mark-chips-box { display: grid; gap: 2px; margin: 4px 0; }
+.mark-scope { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.mark-scope .inline-check { font-size: 12.5px; }
 </style>
 </head>
 <body>
@@ -13241,27 +13255,36 @@ function cmpMeasures(app) {
   return list;
 }
 function cmpValues(measure, genes) { const out = []; for (const x of genes) { const v = measure.get(x); if (v != null && Number.isFinite(v)) out.push(v); } return out; }
-/** Box plot of two or more groups: line = 5–95 % of genes, box = middle half, mark = median. */
+/**
+ * Box plot of two or more groups: line = 5–95 % of genes, box = middle half, mark = median.
+ * opt.marked = a Set of gene uids (as text): those genes get a ring and their name, in lanes of labels above their box.
+ */
 function boxPlotSVG(boxes, fmt, opt = {}) {
   const mode = opt.theme || opt.mode || 'light';
   const { ink, ink2, ink3, line } = chartInk(opt);
   const mk = opt.mark && Number.isFinite(opt.mark.v) ? opt.mark : null;      // one gene, drawn as a line across the boxes
   const W = opt.width || 620, rowH = 50, m = { l: 210, r: 74, t: mk ? 40 : 24, b: 40 };
-  const H = m.t + boxes.length * rowH + m.b;
-  // the axis covers the 5–95% lines, every gene drawn as a dot and the marked gene
+  // the axis covers the 5–95% lines, every gene drawn as a dot, the marked gene and the labelled genes
   const dotted = b => b.points && b.points.length && b.points.length <= BOX_MAX_DOTS;
-  const ends = boxes.flatMap(b => [b.lo, b.hi].concat(dotted(b) ? [Math.min(...b.points.map(p => p.v)), Math.max(...b.points.map(p => p.v))] : [])).concat(mk ? [mk.v] : []);
+  const labelled = b => opt.marked && opt.marked.size ? (b.all || b.points || []).filter(p => opt.marked.has(String(p.x.uid))).map(p => p.v) : [];
+  const ends = boxes.flatMap(b => [b.lo, b.hi].concat(dotted(b) ? [Math.min(...b.points.map(p => p.v)), Math.max(...b.points.map(p => p.v))] : [], labelled(b))).concat(mk ? [mk.v] : []);
   const lo = Math.min(...ends), hi = Math.max(...ends), span = (hi - lo) || 1;
   const pw = W - m.l - m.r, X = v => m.l + (v - lo) / span * pw;
+  // rows, each with room above it for the labels of its labelled genes
+  const L = boxMarkLayout(boxes, X, opt.marked, dotted, 11.5, 6, W - 4);
+  const tops = [];
+  let y0 = m.t;
+  boxes.forEach((b, i) => { y0 += L[i].height; tops.push(y0); y0 += rowH; });
+  const plotB = y0, H = plotB + m.b;
   const svg = svgNode('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart-svg', role: 'img', 'aria-label': opt.title || 'Box plot' });
   const step = niceStep(span / 5);
   for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) {
-    svgNode('line', { x1: X(v), x2: X(v), y1: m.t, y2: m.t + boxes.length * rowH, stroke: line, 'stroke-width': 1 }, svg);
-    svgNode('text', { x: X(v), y: m.t + boxes.length * rowH + 15, 'text-anchor': 'middle', 'font-size': 11.5, fill: ink3 }, svg, fmt(v));
+    svgNode('line', { x1: X(v), x2: X(v), y1: m.t, y2: plotB, stroke: line, 'stroke-width': 1 }, svg);
+    svgNode('text', { x: X(v), y: plotB + 15, 'text-anchor': 'middle', 'font-size': 11.5, fill: ink3 }, svg, fmt(v));
   }
   if (opt.xLabel) svgNode('text', { x: m.l + pw / 2, y: H - 6, 'text-anchor': 'middle', 'font-size': 12, fill: ink2 }, svg, opt.xLabel);
   boxes.forEach((b, i) => {
-    const cy = m.t + i * rowH + rowH / 2, col = CAT[mode][b.slot];
+    const cy = tops[i] + rowH / 2, col = CAT[mode][b.slot];
     svgNode('text', { x: m.l - 10, y: cy - 2, 'text-anchor': 'end', 'font-size': 12.5, 'font-weight': 600, fill: ink }, svg, truncate(b.label, 30));
     svgNode('text', { x: m.l - 10, y: cy + 13, 'text-anchor': 'end', 'font-size': 11.5, fill: ink3 }, svg, plural(b.n, 'gene'));
     svgNode('line', { x1: X(b.lo), x2: X(b.hi), y1: cy, y2: cy, stroke: col, 'stroke-width': 2 }, svg);
@@ -13270,9 +13293,10 @@ function boxPlotSVG(boxes, fmt, opt = {}) {
     if (dotted(b)) drawGeneDots(svg, b.points, X, cy, col, fmt);
     svgNode('line', { x1: X(b.md), x2: X(b.md), y1: cy - 14, y2: cy + 14, stroke: ink, 'stroke-width': 2.5 }, svg);
     svgNode('text', { x: W - m.r + 8, y: cy + 4, 'font-size': 12.5, 'font-weight': 600, fill: ink }, svg, fmt(b.md));
+    drawBoxMarks(svg, L[i], cy, 18, tops[i], col, opt, fmt);
   });
   svgNode('text', { x: W - m.r + 8, y: m.t - 8, 'font-size': 11, fill: ink3 }, svg, 'median');
-  if (mk) geneMarkSVG(svg, X(mk.v), m.t - 6, m.t + boxes.length * rowH, mk.label + ': ' + fmt(mk.v), m.l, m.l + pw, mode, 12);
+  if (mk) geneMarkSVG(svg, X(mk.v), m.t - 6, plotB, mk.label + ': ' + fmt(mk.v), m.l, m.l + pw, mode, 12);
   return svg;
 }
 /** One gene's value: a line across the plot with its name on top (in the colour of group A). */
@@ -13284,15 +13308,72 @@ function geneMarkSVG(svg, x, y1, y2, label, xMin, xMax, mode, fs) {
   const anchor = x > xMin + (xMax - xMin) * 0.72 ? 'end' : x < xMin + (xMax - xMin) * 0.28 ? 'start' : 'middle';
   svgNode('text', { x: anchor === 'end' ? x + 6 : anchor === 'start' ? x - 6 : x, y: y1 - 10, 'text-anchor': anchor, 'font-size': fs, 'font-weight': 700, fill: col }, g, label);
 }
-/* single genes as dots over a box (groups of up to BOX_MAX_DOTS genes); each dot names its gene on hover */
+/* single genes as dots over a box (groups of up to BOX_MAX_DOTS genes); each dot names its gene on hover, a click labels it */
 const BOX_MAX_DOTS = 400;
+/** The up-and-down offset of dot i, so equal values stay visible (the same for the dot and its label ring). */
+function dotJitter(i, spread) { return (((i + 1) * 0.6180339887) % 1 - 0.5) * spread; }
 function drawGeneDots(svg, points, X, cy, col, fmt, spread = 18) {
   const g = svgNode('g', { class: 'gene-dots' }, svg);
   points.forEach((p, i) => {
-    const jitter = (((i + 1) * 0.6180339887) % 1 - 0.5) * spread;   // spread dots up and down so equal values stay visible
-    const c = svgNode('circle', { cx: X(p.v), cy: cy + jitter, r: 2.6, fill: col, 'fill-opacity': 0.6, stroke: '#FFFFFF', 'stroke-width': 0.6, 'stroke-opacity': 0.8 }, g);
-    if (p.name) svgNode('title', {}, c, p.name + ': ' + fmt(p.v));
+    const c = svgNode('circle', { cx: X(p.v), cy: cy + dotJitter(i, spread), r: 2.6, fill: col, 'fill-opacity': 0.6, stroke: '#FFFFFF', 'stroke-width': 0.6, 'stroke-opacity': 0.8 }, g);
+    if (p.x) c.setAttribute('data-uid', p.x.uid);
+    if (p.name) svgNode('title', {}, c, p.name + ': ' + fmt(p.v) + (p.x ? ' (click to label it)' : ''));
   });
+}
+
+/* ---------------- genes labelled in a box plot (a click on their dot) ---------------- */
+/** The words of a labelled gene: its label (the style chosen for gene labels) and its role (yours, else its cell wall role). */
+function boxMarkText(f) {
+  const r = geneLabelRow(f), b = baseFeature(f);
+  const role = geneMyRole(b) || (b.pg && b.pg.length && PG_NODES[b.pg[0].node] ? PG_NODES[b.pg[0].node][0] : '');
+  const name = truncate(r.label, 52);      // labels keep their locus tag (descriptions are already short)
+  return { name, nameLen: r.italic ? Math.min(r.nameLen || name.length, name.length) : 0, role: truncate(role, 32) };
+}
+/**
+ * Where the labels of labelled genes go: lanes above their box, nearest lane first; labels in a lane do not overlap.
+ * → per box { items: [{ p, i (dot index, −1 without dots), x, lx, w, lane, t }], laneH, height }
+ */
+function boxMarkLayout(boxes, X, marked, dotted, fs, xMin, xMax) {
+  return boxes.map(b => {
+    const all = b.all || b.points || [];
+    if (!marked || !marked.size || !all.length) return { items: [], laneH: 0, height: 0 };
+    const dots = dotted(b), items = [];
+    all.forEach((p, i) => {
+      if (!p.x || !marked.has(String(p.x.uid))) return;
+      const t = boxMarkText(p.x.f);
+      items.push({ p, i: dots ? i : -1, x: X(p.v), t, w: Math.max(t.name.length * fs * 0.56, t.role.length * fs * 0.5) + 8 });
+    });
+    if (!items.length) return { items, laneH: 0, height: 0 };
+    items.sort((a, c) => a.x - c.x);
+    const ends = [];
+    for (const it of items) {
+      it.lx = clamp(it.x, xMin + it.w / 2, xMax - it.w / 2);
+      let lane = ends.findIndex(e => e <= it.lx - it.w / 2);
+      if (lane < 0) { lane = ends.length; ends.push(0); }
+      ends[lane] = it.lx + it.w / 2 + 6;
+      it.lane = lane;
+    }
+    const laneH = items.some(it => it.t.role) ? Math.round(fs * 2.25) + 3 : Math.round(fs * 1.25) + 3;
+    return { items, laneH, height: ends.length * laneH + 4 };
+  });
+}
+/** The ring around each labelled gene's dot, a thin leader line and its name (and role) in its lane above the box. */
+function drawBoxMarks(svg, L, cy, spread, rowTop, col, opt, fmt, fs = 11.5) {
+  if (!L.items.length) return;
+  const { ink, ink2, ink3 } = chartInk(opt);
+  const g = svgNode('g', { class: 'gene-marks' }, svg);
+  for (const it of L.items) {
+    const x = it.x, y = cy + (it.i >= 0 ? dotJitter(it.i, spread) : 0);
+    const laneBottom = rowTop - 3 - it.lane * L.laneH, laneTop = laneBottom - L.laneH + 2;
+    const m = svgNode('g', { class: 'gene-mark-lab', 'data-uid': it.p.x.uid, 'data-x': x.toFixed(1), 'data-y': y.toFixed(1) }, g);
+    svgNode('title', {}, m, it.t.name + ': ' + fmt(it.p.v) + ' (click to remove the label)');
+    svgNode('line', { x1: x, y1: y - 6, x2: it.lx, y2: laneBottom, stroke: ink3, 'stroke-width': 0.9 }, m);
+    svgNode('circle', { cx: x, cy: y, r: 3.2, fill: col, stroke: 'none' }, m);
+    svgNode('circle', { cx: x, cy: y, r: 6, fill: 'none', stroke: ink, 'stroke-width': 1.8 }, m);
+    const tx = svgNode('text', { x: it.lx, y: laneTop + fs - 1, 'text-anchor': 'middle', 'font-size': fs, 'font-weight': 600, fill: ink }, m, it.t.nameLen ? null : it.t.name);
+    if (it.t.nameLen) { svgNode('tspan', { 'font-style': 'italic' }, tx, it.t.name.slice(0, it.t.nameLen)); if (it.t.name.length > it.t.nameLen) svgNode('tspan', {}, tx, it.t.name.slice(it.t.nameLen)); }
+    if (it.t.role) svgNode('text', { x: it.lx, y: laneTop + fs * 2.05, 'text-anchor': 'middle', 'font-size': fs - 1.5, fill: ink2 }, m, it.t.role);
+  }
 }
 /* cmpBlock (Statistics → Compare groups) is in 15c_compare_ui.js */
 /** Groups of genes whose codon usage can be shown: all genes, the Genes table, cell wall genes, sets, the selected gene. */
@@ -13631,7 +13712,7 @@ function cmpPoints(m, genes) {
 }
 function cmpBox(points, label, slot, withDots) {
   const s = sortNum(points.map(p => p.v));
-  return { label, n: s.length, lo: quantile(s, 0.05), q1: quantile(s, 0.25), md: quantile(s, 0.5), q3: quantile(s, 0.75), hi: quantile(s, 0.95), slot, points: withDots ? points : null };
+  return { label, n: s.length, lo: quantile(s, 0.05), q1: quantile(s, 0.25), md: quantile(s, 0.5), q3: quantile(s, 0.75), hi: quantile(s, 0.95), slot, points: withDots ? points : null, all: points };   // all: to find genes labelled by a click, with or without dots
 }
 /** Score of each gene against the genes of the other group (see the top of this file). */
 function geneScores(points, otherValues) {
@@ -13748,6 +13829,95 @@ function measurePicker(app, measures, onChange) {
   return box;
 }
 
+/* ---------------- genes labelled by a click on their dot ----------------
+   S.marked: genes labelled in every chart; S.markedBy: Map measure key → genes labelled in that chart only
+   (uids as text). S.markScope: where a click puts a new label ('all' charts or 'one', the clicked chart). */
+/** The genes labelled in the chart of one measure: those of every chart and its own. */
+function marksFor(S, key) {
+  const own = S.markedBy && S.markedBy.get(key);
+  if (!own || !own.size) return S.marked;
+  const u = new Set(S.marked);
+  for (const x of own) u.add(x);
+  return u;
+}
+/**
+ * A click on a gene in the chart of measure `key`. Not labelled there: label it in every chart or in this one
+ * (S.markScope). Labelled there: remove the label from this chart; with “this chart only”, a label of every chart
+ * stays in the other charts (keys = the charts of this comparison).
+ */
+function toggleGeneLabelIn(S, uid, key, keys) {
+  uid = String(uid);
+  if (!S.markedBy) S.markedBy = new Map();
+  const own = S.markedBy.get(key) || new Set();
+  S.markedBy.set(key, own);
+  if (own.has(uid) || S.marked.has(uid)) {
+    own.delete(uid);
+    if (S.marked.has(uid)) {
+      S.marked.delete(uid);
+      if (S.markScope === 'one') for (const k of keys || []) if (k !== key) { const o = S.markedBy.get(k) || new Set(); o.add(uid); S.markedBy.set(k, o); }
+    }
+  } else if (S.markScope === 'one') own.add(uid);
+  else { S.marked.add(uid); for (const o of S.markedBy.values()) o.delete(uid); }   // in every chart: no need for the chart's own label too
+}
+/** The charts of this comparison (their measure keys), for labels removed from one chart only. */
+function markKeys(S, key) { return [...new Set([key].concat(S.ticked ? [...S.ticked] : [], S.markedBy ? [...S.markedBy.keys()] : []))]; }
+/** A click on (or near) a dot labels that gene; a click on a label removes it. onChange redraws. */
+function wireGeneLabelClicks(svg, S, onChange, key) {
+  svg.classList.add('markable');
+  svg.addEventListener('click', e => {
+    let uid = null;
+    const lab = e.target.closest && e.target.closest('.gene-mark-lab');
+    if (lab) uid = lab.getAttribute('data-uid');
+    else {
+      const ctm = svg.getScreenCTM();
+      if (!ctm) return;
+      const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+      const q = pt.matrixTransform(ctm.inverse());
+      let best = 8;          // the nearest dot within 8 units: the dots are small
+      for (const c of svg.querySelectorAll('.gene-dots circle[data-uid]')) {
+        const d = Math.hypot(+c.getAttribute('cx') - q.x, +c.getAttribute('cy') - q.y);
+        if (d < best) { best = d; uid = c.getAttribute('data-uid'); }
+      }
+    }
+    if (uid == null) return;
+    toggleGeneLabelIn(S, uid, key, markKeys(S, key));
+    onChange();
+  });
+}
+/** Where a click puts a new label: in every chart, or in the clicked chart only. */
+function markScopeControl(S, onChange) {
+  const name = 'markScope' + Math.random().toString(36).slice(2, 7);
+  const radio = (v, text) => {
+    const r = el('input', { type: 'radio', name, value: v, checked: (S.markScope || 'all') === v });
+    r.addEventListener('change', () => { if (r.checked) { S.markScope = v; onChange(); } });
+    return el('label', { class: 'inline-check' }, r, ' ' + text);
+  };
+  return el('span', { class: 'mark-scope small', role: 'radiogroup', 'aria-label': 'A click labels the gene in' }, el('span', { class: 'muted' }, 'A click labels the gene in'), radio('all', 'every chart'), radio('one', 'that chart only'));
+}
+/**
+ * The labelled genes as chips (click a name to open the gene, × to remove its label): those of every chart, then
+ * those of single charts (keys: the charts shown; keyName: the name of a chart's measure), and where a click applies.
+ */
+function geneLabelChips(app, S, onChange, keys, keyName) {
+  const feat = u => { const f = app.genome.features[+u]; return f && f.uid === +u ? f : null; };
+  const chip = (f, text, remove) => el('span', { class: 'mark-chip' },
+    el('button', { class: 'link-btn', title: 'Open ' + geneLabel(f), onclick: () => app.select(f, { from: 'table' }) }, text),
+    el('button', { class: 'chip-x', 'aria-label': 'Remove the label of ' + text, title: 'Remove the label', onclick: () => { remove(); onChange(); } }, '×'));
+  const all = [...S.marked].map(feat).filter(Boolean);
+  const single = [];
+  for (const k of keys || []) for (const u of (S.markedBy && S.markedBy.get(k)) || []) { const f = feat(u); if (f) single.push([k, f]); }
+  const scope = markScopeControl(S, onChange);
+  if (!all.length && !single.length) return el('div', { class: 'mark-chips' }, el('span', { class: 'muted small mark-hint' }, 'Click a dot to label its gene in the chart and its downloads; click the dot or the label again to remove it.'), scope);
+  const many = (keys || []).length > 1;
+  return el('div', { class: 'mark-chips-box' },
+    all.length ? el('div', { class: 'mark-chips' }, el('span', { class: 'muted small' }, many ? 'Labelled in every chart:' : 'Labelled:'),
+      ...all.map(f => chip(f, geneLabel(f), () => { S.marked.delete(String(f.uid)); }))) : '',
+    single.length ? el('div', { class: 'mark-chips' }, el('span', { class: 'muted small' }, many ? 'In one chart:' : 'Labelled in this chart only:'),
+      ...single.map(([k, f]) => chip(f, geneLabel(f) + (many && keyName ? ' · ' + keyName(k) : ''), () => { S.markedBy.get(k).delete(String(f.uid)); }))) : '',
+    el('div', { class: 'mark-chips' }, scope,
+      el('button', { class: 'link-btn small', onclick: () => { S.marked.clear(); if (S.markedBy) S.markedBy.clear(); onChange(); } }, 'Remove all labels')));
+}
+
 /* ---------------- one measure as a compact panel (for the page of charts and the combined figure) ---------------- */
 function cmpPanelSVG(it, G, opt = {}) {
   const mode = opt.theme || opt.mode || 'light';
@@ -13755,11 +13925,18 @@ function cmpPanelSVG(it, G, opt = {}) {
   const r = it.r, m = r.m, fmt = cmpFmt(m), gv = it.gv;     // gv: one gene against group B (no box for A, a line instead)
   const W = opt.width || 380, rowH = 34, M = { l: 30, r: 62, t: (opt.noTitle ? 30 : 46) + (gv ? 16 : 0), b: 30 }, ty = opt.noTitle ? -18 : 0;
   const boxes = gv ? [cmpBox(it.b, G.nameB, 1, opt.dots)] : [cmpBox(it.a, G.nameA, 0, opt.dots), cmpBox(it.b, G.nameB, 1, opt.dots)];
-  const nRows = boxes.length, H = M.t + nRows * rowH + M.b;
+  const nRows = boxes.length;
   const dotted = b => b.points && b.points.length && b.points.length <= BOX_MAX_DOTS;
   const ends = boxes.flatMap(b => [b.lo, b.hi].concat(dotted(b) ? [Math.min(...b.points.map(p => p.v)), Math.max(...b.points.map(p => p.v))] : [])).concat(gv ? [gv.x] : []);
+  if (opt.marked && opt.marked.size) for (const b of boxes) for (const p of b.all) if (opt.marked.has(String(p.x.uid))) ends.push(p.v);
   const lo = Math.min(...ends), hi = Math.max(...ends), span = (hi - lo) || 1;
   const pw = W - M.l - M.r, X = v => M.l + (v - lo) / span * pw;
+  // rows, each with room above it for the labels of the genes labelled by a click
+  const L = boxMarkLayout(boxes, X, opt.marked, dotted, 10.5, 4, W - 4);
+  const tops = [];
+  let y0 = M.t;
+  boxes.forEach((b, i) => { y0 += L[i].height; tops.push(y0); y0 += rowH; });
+  const plotB = y0, H = plotB + M.b;
   const svg = svgNode('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart-svg', role: 'img', 'aria-label': m.label + ': ' + G.nameA + ' against ' + G.nameB });
   const size = gv ? geneRangeSize(gv.below) : cliffSize(r.mw.delta);
   if (!opt.noTitle) svgNode('text', { x: 4, y: 16, 'font-size': 13.5, 'font-weight': 600, fill: ink }, svg, truncate(m.label, 44));
@@ -13769,11 +13946,11 @@ function cmpPanelSVG(it, G, opt = {}) {
     : EFFECT_LABEL[size] + ' difference · δ = ' + fmtSigned(r.mw.delta, 2) + ' · ' + (r.q != null ? 'q = ' + fmtP(r.q) : 'p = ' + fmtP(r.mw.p)));
   const step = niceStep(span / 4);
   for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) {
-    svgNode('line', { x1: X(v), x2: X(v), y1: M.t, y2: M.t + nRows * rowH, stroke: line, 'stroke-width': 1 }, svg);
-    svgNode('text', { x: X(v), y: M.t + nRows * rowH + 14, 'text-anchor': 'middle', 'font-size': 10.5, fill: ink3 }, svg, fmt(v));
+    svgNode('line', { x1: X(v), x2: X(v), y1: M.t, y2: plotB, stroke: line, 'stroke-width': 1 }, svg);
+    svgNode('text', { x: X(v), y: plotB + 14, 'text-anchor': 'middle', 'font-size': 10.5, fill: ink3 }, svg, fmt(v));
   }
   boxes.forEach((b, i) => {
-    const cy = M.t + i * rowH + rowH / 2, col = CAT[mode][b.slot];
+    const cy = tops[i] + rowH / 2, col = CAT[mode][b.slot];
     svgNode('text', { x: M.l - 10, y: cy + 4.5, 'text-anchor': 'end', 'font-size': 12.5, 'font-weight': 700, fill: col }, svg, b.slot ? 'B' : 'A');
     if (b.n < 1) return;
     svgNode('line', { x1: X(b.lo), x2: X(b.hi), y1: cy, y2: cy, stroke: col, 'stroke-width': 2 }, svg);
@@ -13782,9 +13959,10 @@ function cmpPanelSVG(it, G, opt = {}) {
     if (dotted(b)) drawGeneDots(svg, b.points, X, cy, col, fmt, 13);
     svgNode('line', { x1: X(b.md), x2: X(b.md), y1: cy - 11, y2: cy + 11, stroke: ink, 'stroke-width': 2.5 }, svg);
     svgNode('text', { x: W - M.r + 8, y: cy + 4, 'font-size': 12, 'font-weight': 600, fill: ink }, svg, fmt(b.md));
+    drawBoxMarks(svg, L[i], cy, 13, tops[i], col, opt, fmt, 10.5);
   });
   svgNode('text', { x: W - M.r + 8, y: M.t - 4, 'font-size': 10, fill: ink3 }, svg, 'median');
-  if (gv) geneMarkSVG(svg, X(gv.x), M.t - 2, M.t + nRows * rowH, truncate(G.nameA, 18) + ' ' + fmt(gv.x), M.l, M.l + pw, mode, 11);
+  if (gv) geneMarkSVG(svg, X(gv.x), M.t - 2, plotB, truncate(G.nameA, 18) + ' ' + fmt(gv.x), M.l, M.l + pw, mode, 11);
   return svg;
 }
 /** The dot colour of a gene's place: top or bottom 1% as a large difference, 5% as medium. */
@@ -13798,7 +13976,7 @@ function cmpFigureSVG(items, G, opt = {}) {
   const mode = opt.theme || opt.mode || 'light';
   const { ink, ink2 } = chartInk(opt);
   const cols = items.length <= 2 ? items.length : items.length <= 4 ? 2 : 3, pw = 380, gap = 18;
-  const panels = items.map(it => cmpPanelSVG(it, G, Object.assign({}, opt, { width: pw })));
+  const panels = items.map(it => cmpPanelSVG(it, G, Object.assign({}, opt, { width: pw }, opt.marksFor ? { marked: opt.marksFor(it) } : {})));
   const ph = Math.max(...panels.map(p => +p.getAttribute('viewBox').split(' ')[3]));
   const legendH = 46, rows = Math.ceil(items.length / cols);
   const W = cols * pw + (cols - 1) * gap + 8, H = legendH + rows * (ph + gap);
@@ -13968,6 +14146,8 @@ function cmpBlock(app) {
   if (!S.sort) S.sort = { by: 'p', desc: false };
   if (!S.geneSide) S.geneSide = 'A';
   if (S.dots == null) S.dots = true;
+  if (!S.marked) S.marked = new Set();      // genes labelled in every box plot by a click (uids as text)
+  if (!S.markedBy) S.markedBy = new Map();  // measure key → genes labelled in that chart only
   const blk = el('div', { class: 'block cmp-block', id: 'cmpBlock' });
   const g = app.genome;
   const defs = cmpGroupDefs(app), measures = cmpMeasures(app);
@@ -14086,25 +14266,36 @@ function cmpBlock(app) {
         Math.min(mw.n1, mw.n2) < 10 ? ' With so few genes in one group, only a large difference could have been detected.' : '');
     }
     const title = m.label + ': ' + G.nameA + ' vs ' + G.nameB;
-    const makeSvg = o => boxPlotSVG([cmpBox(pa, G.nameA, 0, S.dots), cmpBox(pb, G.nameB, 1, S.dots)], fmt, Object.assign({ title, xLabel: m.label }, o));
+    const makeSvg = o => boxPlotSVG([cmpBox(pa, G.nameA, 0, S.dots), cmpBox(pb, G.nameB, 1, S.dots)], fmt, Object.assign({ title, xLabel: m.label, marked: marksFor(S, m.key) }, o));
     const dotsCb = el('input', { type: 'checkbox' });
     dotsCb.checked = S.dots;
     dotsCb.addEventListener('change', () => { S.dots = dotsCb.checked; drawOne(); });
+    // the chart, redrawn on its own when a gene is labelled; the gene table follows
+    const chartBox = el('div', { class: 'mark-box' });
+    let genesSec = null;
+    const renderChart = fromTable => {
+      chartBox.innerHTML = '';
+      const svgEl = makeSvg({ mode: app.mode() });
+      wireGeneLabelClicks(svgEl, S, () => renderChart(), m.key);
+      chartBox.append(svgEl, geneLabelChips(app, S, () => renderChart(), [m.key]));
+      if (!fromTable && genesSec && genesSec._render) genesSec._render();
+    };
+    renderChart();
     const t = el('table', { class: 'simple-table cmp-table' },
       el('tr', {}, el('th', {}, ''), el('th', { class: 'num' }, 'Group A'), el('th', { class: 'num' }, 'Group B')),
       ...[['Genes with a value', fmtInt(mw.n1), fmtInt(mw.n2)], ['Median', fmt(mw.medA), fmt(mw.medB)], ['Middle half (25–75%)', fmt(mw.q1A) + ' – ' + fmt(mw.q3A), fmt(mw.q1B) + ' – ' + fmt(mw.q3B)], ['Mean', fmt(mw.meanA), fmt(mw.meanB)]]
         .map(([k, x, y]) => el('tr', {}, el('td', {}, k), el('td', { class: 'num' }, x), el('td', { class: 'num' }, y))));
     out.append(
       el('div', { class: 'chart-head' }, el('h4', { class: 'sub-h' }, m.label, ' ', effectChip(mw.delta)), figureLinks(fmt2 => downloadChartSVG(o => makeSvg(o), safeFileName(g.name + '_' + m.key + '_comparison'), title, fmt2), 'the box plot')),
-      verdict, makeSvg({ mode: app.mode() }),
+      verdict, chartBox,
       el('p', { class: 'muted small' }, 'Line = 5–95% of the genes, box = the middle half (25–75%), dark mark = median. ',
-        el('label', { class: 'inline-check' }, dotsCb, ' Show single genes as dots'), ' (groups of up to ' + BOX_MAX_DOTS + ' genes; point at a dot to see the gene).'),
+        el('label', { class: 'inline-check' }, dotsCb, ' Show single genes as dots'), ' (groups of up to ' + BOX_MAX_DOTS + ' genes; point at a dot to see the gene, click it to label it).'),
       t,
       el('p', { class: 'cmp-detail' }, 'Mann–Whitney U = ' + fmtInt(mw.U1) + ' (' + mw.method + (mw.z != null ? ', z = ' + fmtSigned(mw.z, 2) : '') + '), two-sided p = ' + fmtP(mw.p) + '. Cliff’s delta = ' + fmtSigned(mw.delta, 3) + ': a gene picked at random from group A has the higher value ' + (mw.superiority * 100).toFixed(1) + '% of the time against one from group B (ties count half; 50% = no difference).' + (G.overlap ? ' ' + plural(G.overlap, 'gene') + ' in both groups were kept in group A only.' : '')),
-      geneByGene(m, G, pa, pb, mw));
+      genesSec = geneByGene(m, G, pa, pb, mw, () => renderChart(true), m.key));
   };
   /** Table of single genes with their value and score, for one measure. */
-  const geneByGene = (m, G, pa, pb, mw) => {
+  const geneByGene = (m, G, pa, pb, mw, onLabel, mkey) => {
     const sec = el('div', { class: 'gene-sec' });
     const fmt = cmpFmt(m);
     const render = () => {
@@ -14143,12 +14334,15 @@ function cmpBlock(app) {
         th.appendChild(el('button', { class: 'th-sort', onclick: () => { if (S.geneSort === key || (!S.geneSort && key === 'score')) S.geneDesc = S.geneDesc === false; else { S.geneSort = key; S.geneDesc = key !== 'name'; } render(); } }, text, active ? (dir < 0 ? ' ↓' : ' ↑') : ''));
         return th;
       };
-      const tbl = el('table', { class: 'simple-table gene-score-table' }, el('tr', {}, el('th', { class: 'num' }, '#'), head('name', 'Name'), el('th', {}, 'Locus tag'), el('th', {}, 'Product'), head('value', m.label, 'num'), head('score', 'Score', 'num'), el('th', { title: 'Where the gene falls among the ' + otherName + ' genes' }, 'Share of ' + otherName + ' below')));
+      const tbl = el('table', { class: 'simple-table gene-score-table' }, el('tr', {}, el('th', { class: 'num' }, '#'), el('th', { title: 'Label the gene in the box plot above' }, 'Label'), head('name', 'Name'), el('th', {}, 'Locus tag'), el('th', {}, 'Product'), head('value', m.label, 'num'), head('score', 'Score', 'num'), el('th', { title: 'Where the gene falls among the ' + otherName + ' genes' }, 'Share of ' + otherName + ' below')));
       const shown = sc.slice(0, 400);
       shown.forEach((x, i) => {
         const w = Math.abs(x.score) * 50;
         tbl.appendChild(el('tr', { class: 'click', tabindex: 0, onclick: () => app.select(x.x.f, { from: 'table' }), onkeydown: e => { if (e.key === 'Enter') app.select(x.x.f, { from: 'table' }); } },
-          el('td', { class: 'num muted' }, String(i + 1)), el('td', { class: 'gname' + (geneNameInfo(x.x.f) && geneNameInfo(x.x.f).italic ? ' italic' : '') }, geneBestName(x.x.f)), el('td', { class: 'mono small' }, x.x.f.locus || '', geneOldTag(x.x.f) ? el('span', { class: 'muted' }, ' · ' + geneOldTag(x.x.f)) : ''), el('td', { class: 'small' }, truncate(x.x.f.product || '', 60)),
+          el('td', { class: 'num muted' }, String(i + 1)),
+          el('td', { class: 'mark-cell', onclick: e => e.stopPropagation() }, (() => { const cb = el('input', { type: 'checkbox', 'aria-label': 'Label ' + x.name + ' in the box plot', checked: marksFor(S, mkey).has(String(x.x.uid)) });
+            cb.addEventListener('change', () => { toggleGeneLabelIn(S, x.x.uid, mkey, markKeys(S, mkey)); if (onLabel) onLabel(); }); return cb; })()),
+          el('td', { class: 'gname' + (geneNameInfo(x.x.f) && geneNameInfo(x.x.f).italic ? ' italic' : '') }, geneBestName(x.x.f)), el('td', { class: 'mono small' }, x.x.f.locus || '', geneOldTag(x.x.f) ? el('span', { class: 'muted' }, ' · ' + geneOldTag(x.x.f)) : ''), el('td', { class: 'small' }, truncate(x.x.f.product || '', 60)),
           el('td', { class: 'num' }, fmt(x.v)),
           el('td', { class: 'num score-cell' }, el('span', { class: 'score-bar', 'aria-hidden': 'true' }, el('span', { class: x.score >= 0 ? 'pos' : 'neg', style: { width: w + '%', [x.score >= 0 ? 'left' : 'right']: '50%' } })), fmtSigned(x.score, 2)),
           el('td', { class: 'num' }, Math.round(x.below * 100) + '%')));
@@ -14157,6 +14351,7 @@ function cmpBlock(app) {
       if (sc.length > shown.length) sec.appendChild(el('p', { class: 'muted small' }, 'Showing ' + fmtInt(shown.length) + ' of ' + fmtInt(sc.length) + ' genes; the CSV and Excel files have them all.'));
     };
     render();
+    sec._render = render;
     return sec;
   };
 
@@ -14181,19 +14376,27 @@ function cmpBlock(app) {
       gv.equal ? ' (' + plural(gv.equal, 'gene') + ' with the same value)' : '', '; two-sided p = ' + fmtP(gv.p) + '.',
       gv.pMin >= 0.05 ? ' With only ' + fmtInt(gv.n) + ' genes in the group the test cannot reach p below 0.05 (the smallest possible p is ' + fmtP(gv.pMin) + '): choose a larger group.' : '');
     const title = m.label + ': ' + name + ' against ' + G.nameB;
-    const makeSvg = o => boxPlotSVG([cmpBox(pb, G.nameB, 1, S.dots)], fmt, Object.assign({ title, xLabel: m.label, mark: { v: gv.x, label: name } }, o));
+    const makeSvg = o => boxPlotSVG([cmpBox(pb, G.nameB, 1, S.dots)], fmt, Object.assign({ title, xLabel: m.label, mark: { v: gv.x, label: name }, marked: marksFor(S, m.key) }, o));
     const dotsCb = el('input', { type: 'checkbox' });
     dotsCb.checked = S.dots;
     dotsCb.addEventListener('change', () => { S.dots = dotsCb.checked; drawOneGene(); });
+    const chartBox = el('div', { class: 'mark-box' });
+    const renderChart = () => {
+      chartBox.innerHTML = '';
+      const svgEl = makeSvg({ mode: app.mode() });
+      wireGeneLabelClicks(svgEl, S, renderChart, m.key);
+      chartBox.append(svgEl, geneLabelChips(app, S, renderChart, [m.key]));
+    };
+    renderChart();
     const t = el('table', { class: 'simple-table cmp-table' },
       ...[[name + ' (the gene)', fmt(gv.x)], ['Group: median', fmt(gv.med)], ['Group: middle half (25–75%)', fmt(gv.q1) + ' – ' + fmt(gv.q3)], ['Group: 5–95%', fmt(gv.p05) + ' – ' + fmt(gv.p95)],
         ['Share of the group below the gene', pctText(gv.below) + (gv.equal ? ' (ties count half)' : '')], ['Where', geneRangeChip(gv)], ['Score', fmtSigned(gv.score, 2)], ['Robust z', gv.rz == null ? '–' : fmtSigned(gv.rz, 2)]]
         .map(([k, v]) => el('tr', {}, el('td', {}, k), el('td', { class: 'num' }, v))));
     out.append(
       el('div', { class: 'chart-head' }, el('h4', { class: 'sub-h' }, m.label, ' ', geneRangeChip(gv)), figureLinks(fmt2 => downloadChartSVG(o => makeSvg(o), cmpFileBase(g, m.key + '_' + name + '_vs_' + G.nameB), title, fmt2), 'the box plot')),
-      verdict, makeSvg({ mode: app.mode() }),
+      verdict, chartBox,
       el('p', { class: 'muted small' }, 'Line = 5–95% of the group, box = the middle half (25–75%), dark mark = median; the coloured line is ' + name + '. ',
-        el('label', { class: 'inline-check' }, dotsCb, ' Show single genes as dots'), ' (groups of up to ' + BOX_MAX_DOTS + ' genes; point at a dot to see the gene).'),
+        el('label', { class: 'inline-check' }, dotsCb, ' Show single genes as dots'), ' (groups of up to ' + BOX_MAX_DOTS + ' genes; point at a dot to see the gene, click it to label it).'),
       t,
       el('p', { class: 'cmp-detail' }, 'Exact rank test (the Mann–Whitney test with one gene on one side): if ' + name + ' were just one more gene of the group, each of its ' + fmtInt(gv.n + 1) + ' possible ranks would be equally likely, so two-sided p = 2 × the share of ranks at least as far out (tied values count against a difference) = ' + fmtP(gv.p) + '. With one gene, p can never be smaller than 2/(n + 1) = ' + fmtP(gv.pMin) + '. ' +
         'Score = the share of the group below minus the share above (−1 to +1; Cliff’s delta for a single gene). Robust z = (value − group median) / (1.4826 × median absolute deviation): how many standard deviations from the middle of the group, measured so that unusual genes in the group do not widen it; beyond ±2 is uncommon for a bell-shaped spread.' +
@@ -14374,8 +14577,8 @@ function cmpBlock(app) {
     const figTitle = gm ? G.nameA + ' against ' + G.nameB : G.nameA + ' (A) vs ' + G.nameB + ' (B)';
     const oneTitle = it => gm ? it.r.m.label + ': ' + G.nameA + ' ' + geneRange(it.gv.below) + ' of ' + G.nameB + ' (q = ' + fmtP(it.r.q) + ')'
       : it.r.m.label + ' (Cliff’s δ = ' + fmtSigned(it.r.mw.delta, 2) + ', ' + cliffSize(it.r.mw.delta) + '; q = ' + fmtP(it.r.q) + ')';   // the groups are named in the chart
-    const oneSvg = (it, o) => gm ? boxPlotSVG([cmpBox(it.b, G.nameB, 1, S.dots)], cmpFmt(it.r.m), Object.assign({ title: oneTitle(it), xLabel: it.r.m.label, mark: { v: it.gv.x, label: G.nameA } }, o))
-      : boxPlotSVG([cmpBox(it.a, G.nameA, 0, S.dots), cmpBox(it.b, G.nameB, 1, S.dots)], cmpFmt(it.r.m), Object.assign({ title: oneTitle(it), xLabel: it.r.m.label }, o));
+    const oneSvg = (it, o) => gm ? boxPlotSVG([cmpBox(it.b, G.nameB, 1, S.dots)], cmpFmt(it.r.m), Object.assign({ title: oneTitle(it), xLabel: it.r.m.label, mark: { v: it.gv.x, label: G.nameA }, marked: marksFor(S, it.r.m.key) }, o))
+      : boxPlotSVG([cmpBox(it.a, G.nameA, 0, S.dots), cmpBox(it.b, G.nameB, 1, S.dots)], cmpFmt(it.r.m), Object.assign({ title: oneTitle(it), xLabel: it.r.m.label, marked: marksFor(S, it.r.m.key) }, o));
     const saveZip = async fmt => {
       app.busy('Packing ' + plural(items.length, 'chart') + '…');
       await nextFrame();
@@ -14398,20 +14601,33 @@ function cmpBlock(app) {
     out.append(el('div', { class: 'cmp-backs' }, el('button', { class: 'link-btn', onclick: () => drawScan() }, '← Back to the list of measures')),
       el('div', { class: 'chart-head' }, el('h4', { class: 'sub-h' }, plural(items.length, 'measure') + ': ' + (gm ? G.nameA + ' against ' + G.nameB : G.nameA + ' (A) against ' + G.nameB + ' (B)'))),
       el('div', { class: 'actions dl-row' },
-        downloadGroup('All charts in one figure', [['SVG', () => downloadChartSVG(o => cmpFigureSVG(items, G, Object.assign({ dots: S.dots }, o)), fileBase + '_charts', figTitle, 'svg')], ['PNG', () => downloadChartSVG(o => cmpFigureSVG(items, G, Object.assign({ dots: S.dots }, o)), fileBase + '_charts', figTitle, 'png')]]),
+        downloadGroup('All charts in one figure', [['SVG', () => downloadChartSVG(o => cmpFigureSVG(items, G, Object.assign({ dots: S.dots, marksFor: it => marksFor(S, it.r.m.key) }, o)), fileBase + '_charts', figTitle, 'svg')], ['PNG', () => downloadChartSVG(o => cmpFigureSVG(items, G, Object.assign({ dots: S.dots, marksFor: it => marksFor(S, it.r.m.key) }, o)), fileBase + '_charts', figTitle, 'png')]]),
         downloadGroup('Each chart as its own file (zip)', [['SVG', () => saveZip('svg')], ['PNG', () => saveZip('png')]]),
         downloadGroup('Numbers', [['Excel', () => excel(list)]])),
       el('p', { class: 'muted small' }, gm ? el('span', { class: 'key-line', style: { background: CAT[app.mode()][0] } }) : el('span', { class: 'key-sw', style: { background: rgba(CAT[app.mode()][0], 0.3), borderColor: CAT[app.mode()][0] } }), gm ? ' ' + G.nameA + ' (the gene)   ' : ' A = ' + G.nameA + ' (' + plural(G.A.length, 'gene') + ')   ',
         el('span', { class: 'key-sw', style: { background: rgba(CAT[app.mode()][1], 0.3), borderColor: CAT[app.mode()][1] } }), ' B = ' + G.nameB + ' (' + plural(G.B.length, 'gene') + '). ',
-        el('label', { class: 'inline-check' }, dotsCb, ' Show single genes as dots'), '. Click a chart title to open that measure on its own.'));
-    const grid = el('div', { class: 'cmp-grid' });
+        el('label', { class: 'inline-check' }, dotsCb, ' Show single genes as dots'), '. Click a chart title to open that measure on its own; click a dot to label its gene (in every chart, or in that chart only: choose below).'));
+    const grid = el('div', { class: 'cmp-grid' }), chips = el('div', { class: 'mark-box' }), holders = [];
     for (const it of items) {
       const open = () => { selM.value = it.r.m.key; S.backTo = 'charts'; runOne(); };
+      const h = el('div', { class: 'mark-holder' });
+      holders.push([it, h]);
       grid.appendChild(el('div', { class: 'cmp-chart' },
-        el('button', { class: 'cmp-chart-title link-btn', onclick: open, title: 'Open ' + it.r.m.label + ' on its own' }, it.r.m.label, el('span', { class: 'muted' }, ' · ' + it.r.m.group)),
-        cmpPanelSVG(it, G, { mode: app.mode(), dots: S.dots, noTitle: true })));
+        el('button', { class: 'cmp-chart-title link-btn', onclick: open, title: 'Open ' + it.r.m.label + ' on its own' }, it.r.m.label, el('span', { class: 'muted' }, ' · ' + it.r.m.group)), h));
     }
-    out.appendChild(grid);
+    // a labelled gene is labelled in every panel
+    const renderPanels = () => {
+      for (const [it, h] of holders) {
+        h.innerHTML = '';
+        const s = cmpPanelSVG(it, G, { mode: app.mode(), dots: S.dots, noTitle: true, marked: marksFor(S, it.r.m.key) });
+        wireGeneLabelClicks(s, S, renderPanels, it.r.m.key);
+        h.appendChild(s);
+      }
+      chips.innerHTML = '';
+      chips.appendChild(geneLabelChips(app, S, renderPanels, items.map(it => it.r.m.key), k => (items.find(it => it.r.m.key === k) || { r: { m: { label: k } } }).r.m.label));
+    };
+    renderPanels();
+    out.append(chips, grid);
     if (!gm) out.appendChild(geneMatrix(items, G));
   };
   /** Genes × ticked measures: each cell is the gene's score; genes sorted by how much they follow the group difference. */
@@ -18877,7 +19093,7 @@ function helpHTML() {
 <li><b>Statistics → Codon patterns</b>: type patterns such as <code>ANN, GCN, NNG</code> (as in CodoNex). Each gene gets the number and share of its codons that match, and the 12 codon types by position (ANN %, CNN % … NNT %) are available too: as columns in Genes (Columns → Your codon patterns / Codon types by position), as ranges in Filters, as measures in group tests, and in each gene's Codon usage section.</li>
 <li><b>Statistics → Codon adaptation index</b>: choose the reference genes (ribosomal-protein genes by default, all genes, one of your highlight sets, or the genes in the Genes table). The histogram shows the CAI of every gene; click a bar to list those genes. The codon-weight table shows which codons the reference genes prefer.</li>
 <li><b>Statistics</b> is split into sections (Overview, Codon usage, Codon patterns, CAI, Compare groups, Heat map); the tabs stay at the top while you scroll, and the last section you opened is remembered.</li>
-<li><b>Statistics → Compare groups</b>: e.g. cell wall genes against all other genes, plasmid against chromosome genes, or leading against lagging strand. <b>Compare</b> tests one measure, draws a box plot with the single genes as dots and lists the genes one by one. <b>Test every measure</b> tests the kinds of measures ticked under <b>Measures to test</b> (Gene, Amino acids, Codon types by position, Your codon patterns, Codons (RSCU); “Choose single measures…” picks single ones). The <b>Effect</b> column says how big each difference is (Large, Medium, Small, Negligible), and rows that differ are shaded green, yellow, red or grey. Tick rows and press <b>Show charts</b> to see their box plots on one page; download them as one figure or as a zip of separate files (SVG or PNG).</li>
+<li><b>Statistics → Compare groups</b>: e.g. cell wall genes against all other genes, plasmid against chromosome genes, or leading against lagging strand. <b>Compare</b> tests one measure, draws a box plot with the single genes as dots and lists the genes one by one. <b>Click a dot</b> to label its gene in the chart: a ring, its name (in the style chosen under Gene names) and its role (yours, else its cell wall role) above the box; click the dot or the label again to remove it. The <b>Label</b> boxes of the gene table do the same, also for genes of a group too large to show as dots. Under the chart, <b>A click labels the gene in</b> chooses <b>every chart</b> of the comparison (the page of charts too) or <b>that chart only</b>; with “that chart only”, clicking a gene labelled in every chart removes its label from that chart alone. The labels go into the SVG and PNG files, each chart with its own. <b>Test every measure</b> tests the kinds of measures ticked under <b>Measures to test</b> (Gene, Amino acids, Codon types by position, Your codon patterns, Codons (RSCU); “Choose single measures…” picks single ones). The <b>Effect</b> column says how big each difference is (Large, Medium, Small, Negligible), and rows that differ are shaded green, yellow, red or grey. Tick rows and press <b>Show charts</b> to see their box plots on one page; download them as one figure or as a zip of separate files (SVG or PNG).</li>
 <li><b>One gene against a group</b>: choose <b>Compare → one gene against a group</b>, type the gene's name or locus tag (or press <b>Compare with other genes</b> in a gene's Codon usage section), and pick the group: all other genes, <b>Unclassified</b> (genes with no cell wall role, pathway, highlight set or ribosomal-protein label), or any other group. For each measure GenOrbit gives the gene's value, the group's median, the share of the group below the gene, where it falls (top or bottom 5% or 1%, or the usual range), a robust z and a p-value; the box plot shows the gene as a line. The test is exact: if the gene were just one more member of the group, each of its n + 1 ranks would be equally likely, so p = 2 × the share of ranks at least as far out. One gene can never give p below 2/(n + 1), so compare it with a large group (a group of fewer than 40 genes cannot reach p below 0.05), and with many measures read where the gene falls as well as q.</li>
 <li><b>Gene by gene</b>: each gene gets a score against the other group, from −1 (lower than all of its genes) to +1 (higher than all of them). The average score of group A is exactly Cliff's delta, so the genes at the top of the list drive the difference. For several ticked measures the scores are shown as a heat map of genes × measures. <b>Cluster genes</b> puts genes with similar scores next to each other and draws a tree on the right (the shorter the branches that join two genes, the more alike they are); <b>Cluster measures</b> does the same for the columns, with the tree underneath. <b>Distance</b>: Euclidean groups genes with similar scores; correlation groups genes whose scores go up and down together across the measures, whatever their size (needs at least 3 measures). The Excel file has a sheet with the map in the order shown.</li>
 <li><b>Statistics → Heat map</b>: several groups at once (columns), each against one reference group, for every ticked measure (rows). Red = the group is higher, blue = lower; a dot = q below 0.05. Click a cell to open that comparison; download SVG, PNG or Excel. <b>Rows → clustered</b> and <b>Cluster the groups</b> put measures, or groups, with similar values next to each other, with a tree.</li>
