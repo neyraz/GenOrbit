@@ -847,6 +847,16 @@ td.mark-cell { text-align: center; width: 1%; }
 .mark-chips-box { display: grid; gap: 2px; margin: 4px 0; }
 .mark-scope { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .mark-scope .inline-check { font-size: 12.5px; }
+
+/* ---------- Compare groups: a pasted sequence ---------- */
+.cmp-paste-btn { align-self: flex-end; }
+.cmp-paste { margin: 8px 0 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+.cmp-paste textarea { width: 100%; font-family: var(--mono); font-size: 12px; resize: vertical; margin-top: 6px; }
+.cmp-paste-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }
+.cmp-paste-row label { display: grid; gap: 3px; font-size: 12px; color: var(--ink-2); }
+.cmp-paste-row input { width: 260px; }
+.cmp-paste-msg p { margin: 4px 0; }
+.cmp-paste-msg .warn-line { color: var(--ink); }
 </style>
 </head>
 <body>
@@ -4709,6 +4719,86 @@ function encWright(counts, fam) {
 }
 
 /**
+ * The codon record of one coding sequence (a gene of the genome, or a sequence you pasted):
+ * { f, uid, counts (64 numbers), codons, aa, gc, gc1, gc2, gc3, gc3s, enc, internalStops, ok, why }.
+ * isStop, famSize and fam come from geneCodonData (the genome's genetic code).
+ */
+function codonRecordOfDNA(dna, f, isStop, famSize, fam) {
+  const nc = Math.floor(dna.length / 3);
+  const counts = new Int32Array(64);
+  const pg = [0, 0, 0], pt = [0, 0, 0];
+  let n = 0, stops = 0, internal = 0, s3n = 0, s3d = 0, gcAll = 0, acgt = 0;
+  for (let k = 0; k < nc; k++) {
+    const i = k * 3;
+    for (let p = 0; p < 3; p++) {
+      const ch = dna.charCodeAt(i + p);
+      if (ch === 71 || ch === 67) { pg[p]++; pt[p]++; } else if (ch === 65 || ch === 84) pt[p]++;
+    }
+    const ci = codonIndex(dna, i);
+    if (ci < 0) continue;
+    counts[ci]++; n++;
+    if (isStop[ci]) { stops++; if (k < nc - 1) internal++; continue; }
+    if (famSize[ci] > 1) { s3d++; const ch = dna.charCodeAt(i + 2); if (ch === 71 || ch === 67) s3n++; }
+  }
+  for (let i = nc * 3; i < dna.length; i++) { const ch = dna.charCodeAt(i); if (ch === 71 || ch === 67) { gcAll++; acgt++; } else if (ch === 65 || ch === 84) acgt++; }
+  gcAll += pg[0] + pg[1] + pg[2]; acgt += pt[0] + pt[1] + pt[2];
+  const pct = (a, b) => b ? a * 100 / b : null;
+  let why = '';
+  if (f.pseudo) why = 'pseudogene';
+  else if (f.partial5 || f.partial3) why = 'partial gene';
+  else if (internal) why = plural(internal, 'internal stop codon');
+  else if (dna.length % 3) why = 'length is not a multiple of 3';
+  return {
+    f, uid: f.uid, counts, codons: n, aa: n - stops, internalStops: internal,
+    gc: pct(gcAll, acgt), gc1: pct(pg[0], pt[0]), gc2: pct(pg[1], pt[1]), gc3: pct(pg[2], pt[2]), gc3s: pct(s3n, s3d),
+    enc: encWright(counts, fam), ok: !why && n > 0, why
+  };
+}
+
+/**
+ * Sequences you pasted (Statistics → Compare groups → one gene against a group): FASTA or plain DNA, one or more.
+ * Each becomes a codon record like a gene of the genome (same genetic code), with a negative uid and a pretend feature.
+ * → [{ x (codon record), name, notes: [text …], bad: text or '' }]
+ */
+let PASTED_UID = -1;
+function pastedCodonRecords(genome, text, defaultName) {
+  const data = geneCodonData(genome);
+  const recs = [];
+  let cur = null;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    if (/^\s*>/.test(line)) { cur = { name: line.replace(/^\s*>\s*/, '').trim().split(/\s+/)[0] || '', desc: line.replace(/^\s*>\s*\S*\s*/, '').trim(), seq: '' }; recs.push(cur); continue; }
+    if (!cur) { cur = { name: '', desc: '', seq: '' }; recs.push(cur); }
+    cur.seq += line;
+  }
+  const out = [];
+  recs.forEach((r, i) => {
+    const raw = r.seq.replace(/[\s\d*]/g, '').toUpperCase();
+    if (!raw) return;
+    const name = (r.name || defaultName || 'Your sequence') + (recs.length > 1 && !r.name ? ' ' + (i + 1) : '');
+    const notes = [];
+    let bad = '';
+    const dna = raw.replace(/U/g, 'T');
+    const nonDna = dna.replace(/[ACGTN]/g, '');
+    if (nonDna.length > dna.length * 0.1) bad = 'this looks like a protein sequence; codon usage needs the DNA (coding) sequence';
+    else if (nonDna.length) notes.push(plural(nonDna.length, 'letter') + ' other than A, C, G, T (codons with them are skipped)');
+    if (!bad && dna.length < 60) bad = 'too short (' + dna.length + ' nt): paste the whole coding sequence';
+    const f = { uid: PASTED_UID--, type: 'CDS', pasted: true, name, locus: '', gene: '', oldLoci: [], q: {}, product: r.desc || 'pasted sequence (' + fmtInt(dna.length) + ' bp)', my: { name } };
+    const x = bad ? null : codonRecordOfDNA(dna, f, data.isStop, data.famSize, data.fam);
+    if (x) {
+      x.ok = x.codons > 0;          // the statistics are still shown; the notes say what is odd
+      const first = dna.slice(0, 3), last = dna.slice(Math.floor(dna.length / 3) * 3 - 3, Math.floor(dna.length / 3) * 3);
+      if (dna.length % 3) notes.push('length ' + fmtInt(dna.length) + ' nt is not a multiple of 3 (the last ' + (dna.length % 3) + ' nt are left out of the codons)');
+      if (!/^(ATG|GTG|TTG|CTG|ATT|ATC|ATA)$/.test(first)) notes.push('starts with ' + first + ', not a start codon: is the reading frame right?');
+      const ci = codonIndex(last, 0);
+      if (ci < 0 || !data.isStop[ci]) notes.push('does not end with a stop codon');
+      if (x.internalStops) notes.push(plural(x.internalStops, 'internal stop codon') + ': check the reading frame');
+    }
+    out.push({ x, name, dna, notes, bad });
+  });
+  return out;
+}
+
+/**
  * Codon counts and composition of every protein-coding gene (computed once per genome).
  * Each gene: { f, uid, counts (64 numbers), codons, aa, gc, gc1, gc2, gc3, gc3s, enc, internalStops, ok, why }.
  * GC values are percentages. ok = false for pseudogenes, partial genes, genes with an internal stop codon
@@ -4730,36 +4820,8 @@ function geneCodonData(genome) {
       if (f.hidden || f.type !== 'CDS') continue;
       const cs = parseInt(qv(f, 'codon_start') || '1', 10) || 1;
       const dna = featureDNA(rec, f).slice(cs - 1);
-      const nc = Math.floor(dna.length / 3);
-      if (!nc) continue;
-      const counts = new Int32Array(64);
-      const pg = [0, 0, 0], pt = [0, 0, 0];
-      let n = 0, stops = 0, internal = 0, s3n = 0, s3d = 0, gcAll = 0, acgt = 0;
-      for (let k = 0; k < nc; k++) {
-        const i = k * 3;
-        for (let p = 0; p < 3; p++) {
-          const ch = dna.charCodeAt(i + p);
-          if (ch === 71 || ch === 67) { pg[p]++; pt[p]++; } else if (ch === 65 || ch === 84) pt[p]++;
-        }
-        const ci = codonIndex(dna, i);
-        if (ci < 0) continue;
-        counts[ci]++; n++;
-        if (isStop[ci]) { stops++; if (k < nc - 1) internal++; continue; }
-        if (famSize[ci] > 1) { s3d++; const ch = dna.charCodeAt(i + 2); if (ch === 71 || ch === 67) s3n++; }
-      }
-      for (let i = nc * 3; i < dna.length; i++) { const ch = dna.charCodeAt(i); if (ch === 71 || ch === 67) { gcAll++; acgt++; } else if (ch === 65 || ch === 84) acgt++; }
-      gcAll += pg[0] + pg[1] + pg[2]; acgt += pt[0] + pt[1] + pt[2];
-      const pct = (a, b) => b ? a * 100 / b : null;
-      let why = '';
-      if (f.pseudo) why = 'pseudogene';
-      else if (f.partial5 || f.partial3) why = 'partial gene';
-      else if (internal) why = plural(internal, 'internal stop codon');
-      else if (dna.length % 3) why = 'length is not a multiple of 3';
-      const g = {
-        f, uid: f.uid, counts, codons: n, aa: n - stops, internalStops: internal,
-        gc: pct(gcAll, acgt), gc1: pct(pg[0], pt[0]), gc2: pct(pg[1], pt[1]), gc3: pct(pg[2], pt[2]), gc3s: pct(s3n, s3d),
-        enc: encWright(counts, fam), ok: !why && n > 0, why
-      };
+      if (dna.length < 3) continue;
+      const g = codonRecordOfDNA(dna, f, isStop, famSize, fam);
       genes.push(g);
       byUid.set(f.uid, g);
     }
@@ -7006,7 +7068,8 @@ function renderPGPathway(genome, opts = {}) {
    Each pathway is drawn as lanes (columns) of steps. A step lists the genes
    that match its rules, checked in this order (the first match is the
    evidence shown in the app):
-     g   gene name (primary names only)                          – strong
+     g   gene name: the genome file's, the UniProt gene name, and
+         your own names (gene panel or an imported table)        – strong
      ec  EC number (/EC_number in the genome file or UniProt);
          an entry ending in "." matches the whole class            – strong
      p   product name (genome file, then UniProt name); x excludes – strong
@@ -7516,7 +7579,120 @@ const PATHWAYS = [
         PW('tf', 'Translation factors', 'IF1–3, EF-Tu, EF-Ts, EF-G, EF-P, release factors, RRF', { g: /^(inf[ABC]|tsf|tuf[AB]?|fusA\d?|prf[ABC]|frr|efp|lepA|bipA|typA)$/i, p: /translation initiation factor IF-[123]|elongation factor (Ts|Tu|G|P|4)\b|peptide chain release factor|ribosome[- ]recycling factor/i }),
         PW('tmrna', 'SmpB (tmRNA partner)', 'Rescue of stalled ribosomes with tmRNA', { g: /^smpB$/i, p: /SsrA-binding protein/i })
       ] }
+    ] },
+  /* ------------------------------------------------------------------ */
+  { id: 'rnamod', group: 'RNA', name: 'tRNA and rRNA modification', short: 'RNA modification',
+    intro: 'Enzymes that modify tRNAs and rRNAs after transcription: the wobble position 34 and position 37 of the anticodon loop (which tune codon reading and keep the reading frame), the tRNA body, and the 16S and 23S rRNAs. Several sulfur steps share IscS with Fe–S cluster assembly; queuosine starts from GTP.',
+    lanes: [
+      { title: 'Wobble uridine U34: (c)mnm⁵s²U', nodes: [
+        PW('mnmEG', 'MnmE / MnmG', 'GTPase and FAD enzyme that add the (c)mnm⁵ group to U34', { g: /^(mnmE|trmE|thdF|mnmG|gidA)$/i, p: /tRNA uridine-5-carboxymethylaminomethyl\(34\)|5-carboxymethylaminomethyluridine-tRNA synthase|tRNA modification GTPase (MnmE|TrmE)|tRNA uridine 5-carboxymethylaminomethyl modification enzyme/i }),
+        PW('mnmC', 'MnmC', 'Turns cmnm⁵U into mnm⁵U (Gram-negative bacteria)', { g: /^(mnmC|mnmD|trmC)$/i, ec: '2.1.1.61', p: /5-methylaminomethyl-2-thiouridine|tRNA 5-aminomethyl-2-thiouridylate|bifunctional tRNA \(5-methylaminomethyl/i }),
+        PW('mnmA', 'MnmA', '2-Thiolation of U34 (s²U)', { g: /^(mnmA|trmU|asuE)$/i, ec: '2.8.1.13', p: /tRNA 2-thiouridine\(34\) synthase|tRNA-specific 2-thiouridylase/i }),
+        PW('tus', 'TusA–E sulfur relay', 'Carries sulfur from IscS to MnmA', { g: /^(tus[A-E]|yhhP|yheL|yheM|yheN|yccK)$/i, p: /sulfurtransferase (complex subunit )?Tus[A-D]$|sulfur (transfer|relay) protein Tus[AE]|TusE\/DsrC/i }),
+        PW('iscS', 'IscS', 'Cysteine desulfurase: sulfur for s²U, s⁴U, s²C (and Fe–S clusters)', { g: /^iscS$/i, p: /cysteine desulfurase IscS|IscS subfamily cysteine desulfurase/i }),
+        PW('selU', 'SelU (MnmH)', 'Replaces s²U34 with selenouridine (se²U)', { g: /^(selU|mnmH|ybbB)$/i, ec: '2.9.1.3', p: /tRNA 2-selenouridine synthase/i })
+      ] },
+      { title: 'Other wobble (34) modifications', nodes: [
+        PW('trhOP', 'TrhO / TrhP', 'Hydroxylate U34 (ho⁵U), the first step to cmo⁵U', { g: /^(trhO|trhP|yceA|yegQ)$/i, p: /tRNA U34 hydroxylase|tRNA wobble base hydroxylation|tRNA 5-hydroxyuridine modification protein/i }),
+        PW('cmo', 'CmoA / CmoB / CmoM', 'Uridine 5-oxyacetic acid (cmo⁵U34) and its methyl ester, for wider wobble pairing', { g: /^(cmo[ABM]|yecO|yecP)$/i, p: /carboxy-S-adenosyl-L-methionine synthase|tRNA U34 carboxymethyltransferase|tRNA 5-methoxyuridine\(34\)\/uridine 5-oxyacetic acid|uridine 5-oxyacetic acid\(34\) methyltransferase|tRNA cmo\(5\)U34 methyltransferase/i }),
+        PW('trmL', 'TrmL', '2′-O-methylation of C34/U34 in tRNA-Leu', { g: /^(trmL|yibK)$/i, ec: '2.1.1.207', p: /tRNA \(uridine\(34\)\/cytosine\(34\)|tRNA \(cytidine\/uridine-2'-O\)-ribose methyltransferase|tRNA \(cytidine\(34\)-2'-O\)-methyltransferase/i }),
+        PW('tilS', 'TilS', 'Lysidine at C34 of tRNA-Ile2, so it reads AUA and not AUG', { g: /^(tilS|mesJ)$/i, ec: '6.3.4.19', p: /tRNA\(Ile\)-lysidine synthe|tRNA lysidine\(34\) synthetase/i }),
+        PW('tadA', 'TadA', 'A34 → inosine in tRNA-Arg2', { g: /^(tadA|yfhC)$/i, ec: '3.5.4.33', p: /tRNA adenosine\(34\) deaminase|tRNA-specific adenosine deaminase/i, x: /pilus|pili|Flp|secretion|NTPase|ATPase/i }),   // tadA is also the Tad pilus ATPase
+        PW('tmcA', 'TmcA', 'N⁴-acetylcytidine (ac⁴C34) in tRNA-Met', { g: /^(tmcA|ypfI)$/i, ec: '2.3.1.193', p: /tRNA\(Met\) cytidine acetyltransferase|tRNA cytidine\(34\) acetyltransferase/i }),
+        PW('gluQ', 'GluQ-RS', 'Glutamyl-queuosine at Q34 of tRNA-Asp', { g: /^(gluQ|gluQRS|yadB)$/i, p: /glutamyl-Q( tRNA)?\(Asp\) synthetase|tRNA glutamyl-Q\(34\) synthetase/i })
+      ] },
+      { title: 'Queuosine (Q34)', flow: true, nodes: [
+        PW('queD', 'QueD', 'GTP-derived 6-carboxy-tetrahydropterin', { g: /^(queD|ygcM)$/i, ec: '4.1.2.50', p: /6-carboxy-5,6,7,8-tetrahydropterin synthase/i }),
+        PW('queE', 'QueE', '7-carboxy-7-deazaguanine (radical SAM)', { g: /^(queE|ygcF)$/i, ec: '4.3.99.3', p: /7-carboxy-7-deazaguanine synthase/i }),
+        PW('queC', 'QueC', '→ preQ₀', { g: /^(queC|ybaX)$/i, ec: '6.3.4.20', p: /7-cyano-7-deazaguanine synthase/i }),
+        PW('queF', 'QueF', '→ preQ₁', { g: /^(queF|yqcD)$/i, ec: '1.7.1.13', p: /7-cyano-7-deazaguanine reductase/i }),
+        PW('tgt', 'Tgt', 'Swaps G34 for preQ₁ in tRNA-Asp, -Asn, -His and -Tyr', { g: /^tgt$/i, ec: '2.4.2.29', p: /queuine tRNA-ribosyltransferase|tRNA-guanine transglycosylase|tRNA guanosine\(34\) transglycosylase/i }),
+        PW('queA', 'QueA', '→ epoxyqueuosine (oQ)', { g: /^queA$/i, ec: '2.4.99.17', p: /S-adenosylmethionine:tRNA ribosyltransferase-isomerase|tRNA preQ1\(34\) S-adenosylmethionine/i }),
+        PW('queG', 'QueG / QueH', 'Epoxyqueuosine reductases → queuosine', { g: /^(queG|queH|yjeS)$/i, ec: '1.17.99.6', p: /epoxyqueuosine( \(oQ\))? reductase|tRNA epoxyqueuosine\(34\) reductase/i }),
+        PW('queT', 'Precursor uptake', 'QueT / YhhQ import preQ₀ and preQ₁ (salvage instead of synthesis)', { noArrow: true, g: /^(queT|yhhQ)$/i, p: /7-cyano-7-deazaguanine\/7-aminomethyl-7-deazaguanine transporter|queuosine precursor transporter/i })
+      ] },
+      { title: 'Position 37 (next to the anticodon)', nodes: [
+        PW('tsaC', 'TsaC / Sua5', 'Threonylcarbamoyl-AMP synthase: first step of t⁶A', { g: /^(tsaC|yrdC|sua5|ywlC)$/i, ec: '2.7.7.87', p: /threonylcarbamoyl-?ade?nylate synthase|threonylcarbamoyl-AMP synthase/i }),
+        PW('tsaDBE', 'TsaD / TsaB / TsaE', 't⁶A37 in tRNAs that read ANN codons', { g: /^(tsa[BDE]|yeaZ|ygjD|yjeE|gcp)$/i, ec: '2.3.1.234', p: /threonylcarbamoyltransferase complex|N\(6\)-L-threonylcarbamoyladenine synthase|tRNA N6-adenosine threonylcarbamoyltransferase/i, x: /peroxiredoxin|alkyl hydroperoxide|thiol peroxidase|antioxidant/i }),
+        PW('tcdA', 'TcdA', 'Cyclic t⁶A (ct⁶A)', { g: /^(tcdA|csdL|ygdL)$/i, p: /tRNA threonylcarbamoyladenosine dehydratase|cyclic N6-threonylcarbamoyladenosine\(37\) synthase/i }),
+        PW('trmO', 'TrmO', 'm⁶t⁶A37 in tRNA-Thr', { g: /^(trmO|tsaA|yaeB)$/i, p: /tRNA m\(6\)t\(6\)A37 methyltransferase|tRNA \(N6-threonylcarbamoyladenosine\(37\)-N6\)-methyltransferase/i, x: /peroxiredoxin|alkyl hydroperoxide|thiol peroxidase|antioxidant/i }),
+        PW('miaA', 'MiaA', 'i⁶A37 in tRNAs that read UNN codons', { g: /^(miaA|trpX)$/i, ec: '2.5.1.75', p: /tRNA (\(adenosine\(37\)-N6\)-)?dimethylallyltransferase|tRNA delta\(2\)-isopentenylpyrophosphate transferase/i }),
+        PW('miaB', 'MiaB', 'Methylthiolation: ms²i⁶A37', { g: /^miaB$/i, ec: '2.8.4.3', p: /tRNA \(N6-isopentenyl adenosine\(37\)-C2\)-methylthiotransferase|isopentenyl-adenosine A37 tRNA methylthiolase|tRNA-2-methylthio-N\(?6\)?-dimethylallyladenosine synthase/i }),
+        PW('miaE', 'MiaE', 'Hydroxylates ms²i⁶A37 (Salmonella, Vibrio; not E. coli)', { g: /^miaE$/i, ec: '1.14.99.69', p: /tRNA isopentenyl-2-thiomethyl-A-37 hydroxylase|isopentenyl\)adenosine\(37\) hydroxylase/i }),
+        PW('trmD', 'TrmD', 'm¹G37: keeps the reading frame', { g: /^trmD$/i, ec: '2.1.1.228', p: /tRNA \(guanine-N\(1\)-\)-methyltransferase|tRNA \(guanosine\(37\)-N1\)-methyltransferase|tRNA m\(1\)G37 methyltransferase/i }),
+        PW('trmN6', 'TrmN6 (YfiC)', 'm⁶A37 in tRNA-Val', { g: /^(yfiC|trmN6)$/i, ec: '2.1.1.223', p: /tRNA1\(Val\) \(adenine\(37\)-N6\)-methyltransferase|tRNA m\(6\)A37 methyltransferase/i }),
+        PW('rlmN', 'RlmN', 'm²A37 in tRNAs and m²A2503 in 23S rRNA', { g: /^(rlmN|yfgB|trmG)$/i, ec: '2.1.1.192', p: /\bRlmN\b|23S rRNA m\(2\)A2503 methyltransferase|23S rRNA \(adenine\(2503\)-C\(?2\)?\)?-methyltransferase/i, x: /\bCfr\b|C\(8\)/i })
+      ] },
+      { title: 'tRNA body', nodes: [
+        PW('trmA', 'TrmA / TrmFO', 'm⁵U54 (ribothymidine): SAM-dependent TrmA, or folate-dependent TrmFO', { g: /^(trmA|trmFO)$/i, ec: '2.1.1.35 2.1.1.74', p: /tRNA \(uracil-?5-?\)-methyltransferase|tRNA \(uridine\(54\)-C5\)-methyltransferase|tRNA m\(5\)U54 methyltransferase|methylenetetrahydrofolate--tRNA-\(uracil\(54\)-C\(5\)\)-methyltransferase/i }),
+        PW('truABCD', 'tRNA Ψ synthases', 'TruA (Ψ38–40), TruB (Ψ55), TruC (Ψ65), TruD (Ψ13)', { g: /^(tru[A-D]|hisT)$/i, ec: '5.4.99.12 5.4.99.25 5.4.99.26 5.4.99.27', p: /tRNA pseudouridine( ?\(\d+(-\d+)?\))? synthase/i, x: /23S|16S/i }),
+        PW('trmB', 'TrmB', 'm⁷G46', { g: /^(trmB|yggH)$/i, ec: '2.1.1.33', p: /tRNA \(guanine-N\(7\)-\)-methyltransferase|tRNA \(guanosine\(46\)-N7\)-methyltransferase|tRNA m\(7\)G46 methyltransferase/i }),
+        PW('trmH', 'TrmH', 'Gm18', { g: /^trmH$/i, ec: '2.1.1.34', p: /tRNA \(guanosine\(18\)-2'-O\)-methyltransferase|tRNA \(Gm18\) 2'-O-methyltransferase/i }),
+        PW('trmJ', 'TrmJ', 'Cm32 / Um32', { g: /^(trmJ|yfhQ)$/i, ec: '2.1.1.200', p: /tRNA \(cytosine\(32\)\/uridine\(32\)-2'-O\)-methyltransferase|tRNA Cm32\/Um32 methyltransferase/i }),
+        PW('trmmisc', 'TrmK / TrmI / TrmY', 'm¹A22, m¹A58 and m¹Ψ54 (in some bacteria)', { g: /^(trmK|trmI|trmY)$/i, ec: '2.1.1.217', p: /tRNA \(adenine\(22\)-N\(1\)\)-methyltransferase|tRNA \(adenine\(5[78]\)-N\(1\)\)-methyltransferase|tRNA \(pseudouridine\(54\)-N\(1\)\)-methyltransferase/i }),
+        PW('dus', 'DusA / DusB / DusC', 'Dihydrouridine (D) in the D-loop', { g: /^(dus[ABC]|yhdG|yjbN|yohI)$/i, p: /tRNA[- ]dihydrouridine( ?\(\d+[^)]*\))? synthase/i }),
+        PW('thiI', 'ThiI', 's⁴U8 (a UV sensor); also sulfur for thiamine', { g: /^thiI$/i, ec: '2.8.1.4', p: /tRNA ur(acil|idine) 4-sulfurtransferase|tRNA sulfurtransferase ThiI/i }),
+        PW('ttcA', 'TtcA', 's²C32', { g: /^ttcA$/i, p: /tRNA 2-thiocytidine( ?\(32\))? (biosynthesis protein|synthetase)|tRNA cytosine\(32\) 2-sulfurtransferase/i }),
+        PW('tapT', 'TapT', 'acp³U47', { g: /^(tapT|yfiP)$/i, ec: '2.5.1.25', p: /tRNA-uridine aminocarboxypropyltransferase|tRNA 3-amino-3-carboxypropyltransferase/i })
+      ] },
+      { title: '16S rRNA', nodes: [
+        PW('rsmA', 'RsmA (KsgA)', 'm⁶₂A1518/1519; its loss gives kasugamycin resistance', { g: /^(rsmA|ksgA)$/i, ec: '2.1.1.182', p: /16S rRNA \(adenine\(1518\)-N\(6\)\/adenine\(1519\)-N\(6\)\)-dimethyltransferase|16S rRNA \(A\(1518\)\/A\(1519\)\)-N\(6\)-dimethyltransferase|ribosomal RNA small subunit methyltransferase A\b|dimethyladenosine transferase/i, x: /carbon storage|CsrA|translational regulator/i }),
+        PW('rsmG', 'RsmG (GidB)', 'm⁷G527; its loss gives low-level streptomycin resistance', { g: /^(rsmG|gidB)$/i, ec: '2.1.1.170', p: /16S rRNA \(guanine\(527\)-N\(7\)\)-methyltransferase|16S rRNA m\(7\)G527 methyltransferase|ribosomal RNA small subunit methyltransferase G\b/i }),
+        PW('rsmHI', 'RsmH / RsmI', 'm⁴Cm1402 at the decoding centre', { g: /^(rsmH|mraW|rsmI|yraL)$/i, ec: '2.1.1.199 2.1.1.198', p: /16S rRNA \(cytosine\(1402\)-N\(4\)\)-methyltransferase|16S rRNA \(cytidine\(1402\)-2'-O\)-methyltransferase|16S rRNA m\(4\)C1402|16S rRNA 2'-O-ribose C1402/i }),
+        PW('rsmOther', 'Other 16S methyltransferases', 'RsmB, RsmF (m⁵C), RsmC, RsmD, RsmJ (m²G), RsmE (m³U1498)', { g: /^(rsm[BCDEFJ]|sun)$/i, ec: '2.1.1.176 2.1.1.178 2.1.1.172 2.1.1.171 2.1.1.193 2.1.1.242', p: /16S rRNA .*methyltransferase|ribosomal RNA small subunit methyltransferase/i, x: /1518|527|1402|1405|carbon storage|CsrA|Arm|Rmt|Npm/i }),
+        PW('rsuA', 'RsuA', 'Ψ516 in 16S rRNA', { g: /^rsuA$/i, ec: '5.4.99.19', p: /16S rRNA pseudouridine\(516\) synthase|ribosomal small subunit pseudouridine synthase A/i })
+      ] },
+      { title: '23S rRNA', nodes: [
+        PW('rlmE', 'RlmE (RrmJ)', 'Um2552; needed for 50S assembly', { g: /^(rlmE|rrmJ|ftsJ)$/i, ec: '2.1.1.166', p: /23S rRNA \(uridine\(2552\)-2'-O\)-methyltransferase|23S rRNA 2'-O-ribose U2552 methyltransferase|ribosomal RNA large subunit methyltransferase E\b/i }),
+        PW('rlmH', 'RlmH', 'm³Ψ1915', { g: /^(rlmH|ybeA)$/i, ec: '2.1.1.177', p: /23S rRNA \(pseudouridine\(1915\)-N\(3\)\)-methyltransferase|23S rRNA m\(3\)psi1915 methyltransferase|ribosomal RNA large subunit methyltransferase H\b/i }),
+        PW('rlmKL', 'RlmKL', 'm⁷G2069 and m²G2445', { g: /^(rlmKL|rlmL|rlmK|ycbY)$/i, ec: '2.1.1.173 2.1.1.264', p: /\bRlmK\b|\bRlmL\b|23S rRNA m\(2\)G2445|m\(7\)G2069/i }),
+        PW('rlmOther', 'Other 23S methyltransferases', 'RlmA, B, C, D, F, G, I, J, M', { g: /^(rlm[ABCDFGIJM]|rrmA|rumA|rumB|rlmCD)$/i, ec: '2.1.1.187 2.1.1.185 2.1.1.189 2.1.1.190 2.1.1.181 2.1.1.174 2.1.1.191 2.1.1.266 2.1.1.186', p: /23S rRNA .*methyltransferase|ribosomal RNA large subunit methyltransferase/i, x: /2552|1915|2069|2445|2503|2058|\bCfr\b|\bErm|RlmN|RlmE|RlmH|RlmK|RlmL/i }),
+        PW('rlu', 'rRNA Ψ synthases', 'RluA–F (23S); RluA and RluF also modify tRNAs', { g: /^rlu[A-F]$/i, ec: '5.4.99.20 5.4.99.21 5.4.99.22 5.4.99.23 5.4.99.24 5.4.99.28 5.4.99.29', p: /23S rRNA pseudouridine|ribosomal large subunit pseudouridine synthase|RluA family pseudouridine synthase/i }),
+        PW('rrnRes', 'Resistance rRNA methyltransferases', 'Erm (macrolides, m⁶A2058), Cfr (m⁸A2503), ArmA / Rmt / NpmA (aminoglycosides, 16S)', { g: /^(erm[A-Z]{1,2}\d*|cfr|armA|rmt[A-H]|npmA)$/i, p: /\bErm[A-Z]{1,2}\b|23S rRNA \(adenine\(2058\)-N\(6\)\)-(di)?methyltransferase|23S rRNA \(adenine\(2503\)-C\(8\)\)-methyltransferase|\bCfr\b|16S rRNA \(guanine\(1405\)-N\(7\)\)-methyltransferase|16S rRNA \(adenine\(1408\)-N\(1\)\)-methyltransferase|16S rRNA methyltransferase (ArmA|Rmt[A-H]|NpmA)/i })
+      ] }
+    ] },
+
+  /* ------------------------------------------------------------------ */
+  { id: 'rnadecay', group: 'RNA', name: 'RNA processing and decay', short: 'RNA decay',
+    intro: 'The ribonucleases that mature rRNAs and tRNAs and turn over mRNAs, the RNA degradosome and its helicases, and the RNA chaperones and small RNAs that steer them. Which endonuclease starts decay differs between groups: RNase E in γ-proteobacteria, RNase Y and RNase J in Firmicutes.',
+    lanes: [
+      { title: 'Endoribonucleases', nodes: [
+        PW('rneG', 'RNase E / G', 'Starts most mRNA decay in γ-proteobacteria; RNase E is the scaffold of the degradosome', { g: /^(rne|rng|cafA|ams)$/i, ec: '3.1.26.12', p: /^ribonuclease [EG]$|^RNase [EG]$|ribonuclease E\/G|Rne\/Rng family ribonuclease/i, x: /inhibitor|regulator|activity|specificity|adapt[oe]r/i }),
+        PW('rny', 'RNase Y', 'Membrane-bound starter of mRNA decay (Firmicutes and others)', { g: /^(rny|cvfA)$/i, p: /ribonuclease Y\b|RNase Y\b/i }),
+        PW('rnj', 'RNase J1 / J2', '5′→3′ exonuclease and endonuclease (Firmicutes and others)', { g: /^rnj[AB]?$/i, p: /ribonuclease J\d?\b|RNase J\d?\b/i }),
+        PW('rnc', 'RNase III', 'Cuts double-stranded RNA: rRNA precursors, sRNA–mRNA pairs', { g: /^rnc$/i, ec: '3.1.26.3', p: /^ribonuclease III$|^RNase III$/i }),
+        PW('ybeY', 'YbeY', 'Matures the 16S rRNA 3′ end; helps sRNA regulation', { g: /^ybeY$/i, p: /rRNA maturation RNase YbeY|endoribonuclease YbeY/i }),
+        PW('rnaI', 'RNase I / M5', 'Periplasmic RNase I; RNase M5 matures 5S rRNA (Firmicutes)', { g: /^(rna|rnmV)$/i, p: /^ribonuclease I$|^RNase I$|ribonuclease M5/i })
+      ] },
+      { title: 'Exoribonucleases (3′→5′)', nodes: [
+        PW('pnp', 'PNPase', 'Phosphorolytic exonuclease of the degradosome', { g: /^pnp$/i, ec: '2.7.7.8', p: /polyribonucleotide nucleotidyltransferase|polynucleotide phosphorylase/i }),
+        PW('rnr', 'RNase R / RNase II', 'Hydrolytic exonucleases (RNase R also gets through structured RNA)', { g: /^(rnr|vacB|rnb)$/i, ec: '3.1.13.1', p: /^ribonuclease (R|II)$|^RNase (R|II)$|^exoribonuclease (R|II)$/i }),
+        PW('rph', 'RNase PH / T / D', 'Trim the 3′ ends of tRNAs and other stable RNAs', { g: /^(rph|rnt|rnd)$/i, ec: '2.7.7.56 3.1.13.5', p: /^ribonuclease (PH|T|D)$|^RNase (PH|T|D)$|truncated RNase PH/i }),
+        PW('orn', 'Oligoribonuclease', 'Orn or NrnA/NrnB degrade the last short pieces (and pGpG)', { g: /^(orn|nrnA|nrnB)$/i, ec: '3.1.13.3', p: /^oligoribonuclease|bifunctional oligoribonuclease\/PAP phosphatase/i })
+      ] },
+      { title: 'RNA ends and repair', nodes: [
+        PW('rppH', 'RppH', 'Removes the 5′ pyrophosphate, so 5′-end-dependent decay can start', { g: /^(rppH|nudH|ygdP)$/i, p: /RNA pyrophosphohydrolase/i }),
+        PW('pcnB', 'Poly(A) polymerase', 'PcnB adds 3′ poly(A) tails that speed decay', { g: /^pcnB$/i, ec: '2.7.7.19', p: /poly\(A\) polymerase/i, x: /CCA/i }),
+        PW('rnpA', 'RNase P', 'Makes tRNA 5′ ends (protein RnpA with the rnpB RNA)', { g: /^rnpA$/i, ec: '3.1.26.5', p: /ribonuclease P protein component|RNase P protein component/i }),
+        PW('rnz', 'RNase Z / BN', 'tRNA 3′ processing where the CCA end is not encoded', { g: /^(rnz|elaC|rbn)$/i, ec: '3.1.26.11', p: /ribonuclease (Z|BN)\b|RNase (Z|BN)\b/i }),
+        PW('cca', 'CCA-adding enzyme', 'Adds or repairs the 3′ CCA of tRNAs', { g: /^cca$/i, ec: '2.7.7.72', p: /CCA tRNA nucleotidyltransferase|CCA-adding enzyme|^tRNA nucleotidyltransferase/i }),
+        PW('rtc', 'RtcA / RtcB', 'RNA repair: 3′-phosphate cyclase and RNA ligase', { g: /^rtc[AB]$/i, ec: '6.5.1.4 6.5.1.8', p: /RNA 3'-terminal phosphate cyclase|RNA-splicing ligase RtcB|RtcB family protein/i })
+      ] },
+      { title: 'Degradosome and helicases', nodes: [
+        PW('rhlB', 'RhlB', 'DEAD-box helicase of the RNA degradosome', { g: /^rhlB$/i, p: /ATP-dependent RNA helicase RhlB/i }),
+        PW('dead', 'Other RNA helicases', 'DeaD (CsdA), SrmB, RhlE, DbpA, CshA/B, HrpA: ribosome assembly, cold shock', { g: /^(deaD|srmB|rhlE|dbpA|cshA|cshB|hrpA)$/i, p: /ATP-dependent (3'->5' )?RNA helicase (DeaD|SrmB|RhlE|DbpA|CshA|CshB|HrpA)|DEAD-box ATP-dependent RNA helicase/i, x: /desulf|DNA helicase|primosom|\bPriA\b|RecG|RecQ/i, pf: 'PF00270', pfc: 'possible' }),
+        PW('rra', 'Degradosome regulators', 'RraA/RraB hold back RNase E; RapZ and CsrD guide it to targets', { g: /^(rraA|rraB|rapZ|csrD|yhbJ)$/i, p: /ribonuclease E (inhibitor|activity regulator)|RNase E (specificity factor|inhibitor)|RNase adapt[oe]r protein RapZ/i })
+      ] },
+      { title: 'RNA chaperones and small RNAs', nodes: [
+        PW('hfq', 'Hfq', 'Helps small RNAs pair with their mRNAs', { g: /^hfq$/i, p: /RNA chaperone Hfq|RNA-binding protein Hfq|host factor[- ]I\b/i }),
+        PW('proQ', 'ProQ / FinO', 'A second family of sRNA chaperones', { g: /^(proQ|finO)$/i, p: /RNA chaperone ProQ|FinO family|ProQ\/FinO/i }),
+        PW('csrA', 'CsrA / RsmA', 'Binds GGA motifs in mRNAs; held back by the CsrB/CsrC sRNAs', { g: /^(csrA|rsmA|rsmE)$/i, p: /carbon storage regulator|translational regulator CsrA|RNA-binding protein CsrA/i, x: /methyltransferase/i }),
+        PW('csp', 'Cold-shock proteins', 'CspA-family RNA chaperones', { g: /^csp[A-I]$/i, p: /cold[- ]shock protein|cold shock domain-containing/i }),
+        PW('ncrna', 'Small RNA genes', 'Non-coding RNA genes of the genome file: sRNAs, RNase P RNA, SRP RNA, 6S RNA …', { t: 'ncRNA' }),
+        PW('tmrna2', 'tmRNA', 'Rescues stalled ribosomes (with SmpB)', { t: 'tmRNA' })
+      ] }
     ] }
+
 ];
 
 /* fill in node lists once */
@@ -7548,6 +7724,10 @@ function classifyPathways(genome) {
     delete f.pw;
     const isCDS = f.type === 'CDS' && !f.pseudo;
     const gene = f.gene || '';
+    // names to test: the genome file's gene name, then UniProt's and yours (genomes such as M. xanthus have few gene names)
+    const names = gene ? [[gene, 'gene name ']] : [];
+    if (isCDS && f.up && f.up.gene && f.up.gene !== gene && !looksLikeLocusTag(f.up.gene)) names.push([f.up.gene, 'UniProt gene name ']);
+    if (isCDS && f.my && f.my.name) for (const s of f.my.name.split(/\s*[,;/]\s*/)) if (s) names.push([s, 'your name ']);
     const prod = f.product || '', upn = (f.up && f.up.name) || '';
     // EC numbers: genome files of model organisms list side activities too (E. coli PhoA has 20),
     // so a gene with several EC numbers only gets "possible" EC calls, and very promiscuous ones none
@@ -7562,7 +7742,7 @@ function classifyPathways(genome) {
       else if (!isCDS) continue;
       if (n.xg && gene && n.xg.test(gene)) continue;
       if (n.x && ((prod && n.x.test(prod)) || (upn && n.x.test(upn)))) continue; // the product says it is something else
-      if (!why && n.g && gene && n.g.test(gene)) why = 'gene name ' + gene;
+      if (!why && n.g) { const hit = names.find(([s]) => n.g.test(s)); if (hit) why = hit[1] + hit[0]; }
       if (!why && n.p) {
         const src = (prod && n.p.test(prod) && !(n.x && n.x.test(prod))) ? prod : (upn && n.p.test(upn) && !(n.x && n.x.test(upn))) ? upn : null;
         if (src) { why = (src === prod ? 'product' : 'UniProt name') + ' “' + src + '”'; conf = n.pc || 'high'; }
@@ -7677,7 +7857,7 @@ function renderPathwayDiagram(genome, p, opts = {}) {
       const bx = lx + 12, by = ly + rowHdr[ri] + ni * (bh + (lane.flow ? 20 : 10));
       const genes = pwGenes(genome, p.id, n.id);
       const cnt = counts[p.id + ':' + n.id] || 0;
-      if (lane.flow && ni > 0) mk('line', { x1: bx + bw / 2, y1: by - 19, x2: bx + bw / 2, y2: by - 2, class: 'pg-arrow', 'marker-end': 'url(#pwArrow)' });
+      if (lane.flow && ni > 0 && !n.noArrow) mk('line', { x1: bx + bw / 2, y1: by - 19, x2: bx + bw / 2, y2: by - 2, class: 'pg-arrow', 'marker-end': 'url(#pwArrow)' });
       const g = mk('g', inline ? {} : { class: 'pg-node ' + (cnt ? 'found' : 'missing') + (opts.selected === n.id ? ' selected' : ''), tabindex: '0', role: 'button', 'aria-label': n.label + ': ' + (cnt ? cnt + ' genes' : 'not found') });
       if (!inline) g.dataset.node = n.id;
       const box = { x: bx, y: by, width: bw, height: bh, rx: 7 };
@@ -12723,6 +12903,13 @@ function caiState(app) {
   app._cai = { key, data, W, values, sorted, ref: good, refSet: new Set(good.map(x => x.uid)), skipped: pick.length - good.length, mode: R.mode, label };
   return app._cai;
 }
+/** CAI of a pasted sequence, with the genome's current reference set (kept until the reference changes). */
+function pastedCai(app, x) {
+  const st = caiState(app);
+  if (!st || !st.W) return null;
+  if (x._caiKey !== st.key) { x._caiKey = st.key; x._cai = caiOfCounts(x.counts, st.W); }
+  return x._cai;
+}
 /** One measure of one gene (null when it has none). */
 function geneMetric(app, f, key) {
   const g = app.genome;
@@ -13238,7 +13425,7 @@ function cmpGroupDefs(app) {
 function cmpMeasures(app) {
   const data = geneCodonData(app.genome), fam = data.fam, code = data.code;
   const list = [];
-  for (const m of GENE_METRICS) list.push({ key: m.key, group: 'Gene', label: m.label, dec: m.dec, get: x => m.key === 'cai' ? (caiState(app).values.get(x.uid) ?? null) : (Number.isFinite(x[m.key]) ? x[m.key] : null) });
+  for (const m of GENE_METRICS) list.push({ key: m.key, group: 'Gene', label: m.label, dec: m.dec, get: x => m.key === 'cai' ? (x.f.pasted ? pastedCai(app, x) : caiState(app).values.get(x.uid) ?? null) : (Number.isFinite(x[m.key]) ? x[m.key] : null) });
   for (const aa of AA_ORDER) {
     const idx = fam[aa] || [];
     list.push({ key: 'aa_' + aa, group: 'Amino acids (% of the protein)', label: AA3[aa] + ' (' + aa + ') %', dec: 2, get: x => { if (!x.aa) return null; let s = 0; for (const i of idx) s += x.counts[i]; return s * 100 / x.aa; } });
@@ -13732,10 +13919,12 @@ function cmpGroupsOf(app, defs, aVal, bVal) {
   const ok = geneCodonData(app.genome).genes.filter(x => x.ok);
   let dA = defs.find(d => d.value === aVal);
   if (!dA && /^gene:/.test(aVal || '')) {
-    const x = ok.find(y => String(y.uid) === aVal.slice(5));
+    // a gene of the genome, or a sequence you pasted (app._cmp.pasted; not part of the genome, so it is compared with all genes)
+    const pasted = (app._cmp && app._cmp.pasted) || [];
+    const x = ok.find(y => String(y.uid) === aVal.slice(5)) || pasted.find(y => String(y.uid) === aVal.slice(5));
     if (x) dA = { value: aVal, label: cmpGeneName(x), pred: f => f.uid === x.uid, gene: x };
   }
-  const A = dA ? ok.filter(x => dA.pred(x.f)) : [];
+  const A = dA ? (dA.gene && dA.gene.f.pasted ? [dA.gene] : ok.filter(x => dA.pred(x.f))) : [];
   const inA = new Set(A.map(x => x.uid));
   let B, overlap = 0;
   if (bVal === 'rest') B = ok.filter(x => !inA.has(x.uid));
@@ -14164,9 +14353,10 @@ function cmpBlock(app) {
   /* ----- two groups, or one gene against a group ----- */
   if (S.mode !== 'gene') S.mode = 'groups';
   const okGenes = geneCodonData(g).genes.filter(x => x.ok);
-  const geneOf = uid => uid == null ? null : okGenes.find(x => String(x.uid) === String(uid)) || null;
-  const geneKey = x => { const n = geneBestName(x.f); return n && x.f.locus && n !== x.f.locus ? n + ' · ' + x.f.locus : x.f.locus || cmpGeneName(x); };
-  const panelGene = () => app.sel && app.sel.type === 'CDS' ? geneOf(app.sel.uid) : null;
+  if (!S.pasted) S.pasted = [];          // sequences you pasted: codon records with negative uids
+  const geneOf = uid => uid == null ? null : okGenes.find(x => String(x.uid) === String(uid)) || S.pasted.find(x => String(x.uid) === String(uid)) || null;
+  const geneKey = x => { if (x.f.pasted) return x.f.name + ' · pasted'; const n = geneBestName(x.f); return n && x.f.locus && n !== x.f.locus ? n + ' · ' + x.f.locus : x.f.locus || cmpGeneName(x); };
+  const panelGene = () => app.sel && app.sel.type === 'CDS' ? okGenes.find(x => x.uid === app.sel.uid) || null : null;
   if (S.mode === 'gene' && !geneOf(S.gene) && panelGene()) S.gene = panelGene().uid;
   const aVal = () => S.mode === 'gene' ? (geneOf(S.gene) ? 'gene:' + geneOf(S.gene).uid : '') : selA.value;
   const geneIn = el('input', { type: 'search', list: 'cmpGeneList', placeholder: 'gene name or locus tag', 'aria-label': 'Gene', autocomplete: 'off', spellcheck: 'false' });
@@ -14182,7 +14372,7 @@ function cmpBlock(app) {
     const x = geneOf(S.gene), pg = panelGene();
     geneIn.value = x ? geneKey(x) : '';
     geneNote.innerHTML = '';
-    geneNote.append(x ? truncate(x.f.product || 'no product name', 70) : 'Type a gene name or locus tag.',
+    geneNote.append(x ? (x.f.pasted ? 'Your sequence: ' + fmtInt(x.codons) + ' codons' + (x.notes && x.notes.length ? ' · ' + x.notes.join('; ') : '') : truncate(x.f.product || 'no product name', 70)) : 'Type a gene name or locus tag, or paste a sequence.',
       pg && (!x || pg.uid !== x.uid) ? el('span', {}, ' · ', el('button', { class: 'link-btn', onclick: () => { S.gene = pg.uid; showGene(); rerun(); } }, 'use ' + cmpGeneName(pg) + ' (open in the panel)')) : '');
   };
   const findGene = text => {
@@ -14190,6 +14380,8 @@ function cmpBlock(app) {
     if (!q) return null;
     const by = f => okGenes.find(x => f(x));
     const tags = x => [x.f.locus, ...(x.f.oldLoci || [])].map(s => (s || '').toLowerCase());
+    const pz = S.pasted.find(x => x.f.name.toLowerCase() === q || geneKey(x).toLowerCase() === q);
+    if (pz) return pz;
     return by(x => geneKey(x).toLowerCase() === q) || by(x => tags(x).includes(q)) || by(x => (x.f.gene || '').toLowerCase() === q) || by(x => geneBestName(x.f).toLowerCase() === q)
       || (q.length >= 3 ? by(x => tags(x).some(s => s.includes(q)) || (x.f.gene || '').toLowerCase().startsWith(q) || geneBestName(x.f).toLowerCase().startsWith(q)) : null);
   };
@@ -14203,10 +14395,41 @@ function cmpBlock(app) {
   geneIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); pickGene(); } });
   const labA = el('label', {}, 'Group A', selA);
   const labGene = el('label', { class: 'cmp-gene' }, 'Gene', geneIn, geneList);
+  // or a sequence you paste: its amino acids, codon types, your codon patterns and RSCU against the genome's genes
+  const pasteBtn = el('button', { class: 'btn small', type: 'button', 'aria-expanded': 'false', onclick: () => togglePaste() }, 'Paste a sequence…');
+  const pasteBox = el('div', { class: 'cmp-paste', hidden: true });
+  const togglePaste = show => {
+    const open = show == null ? pasteBox.hidden : show;
+    pasteBox.hidden = !open; pasteBtn.setAttribute('aria-expanded', String(open));
+    if (open) { if (!pasteBox.childElementCount) buildPaste(); $('textarea', pasteBox).focus(); }
+  };
+  const buildPaste = () => {
+    const nameIn = el('input', { type: 'text', placeholder: 'e.g. mutant allele, codon-optimised gene', 'aria-label': 'Name of the sequence', spellcheck: 'false' });
+    const ta = el('textarea', { rows: 6, spellcheck: 'false', 'aria-label': 'Coding sequence', placeholder: 'The coding DNA sequence, from the start codon to the stop codon (plain or FASTA; several FASTA records are fine):\n>myGene\nATGAAACGTCTGGCT…TAA' });
+    const msg = el('div', { class: 'cmp-paste-msg small' });
+    const use = el('button', { class: 'btn small primary', type: 'button' }, 'Compare this sequence');
+    const code = geneCodonData(g);
+    use.addEventListener('click', () => {
+      msg.innerHTML = '';
+      const recs = pastedCodonRecords(g, ta.value, nameIn.value.trim());
+      if (!recs.length) { msg.appendChild(el('p', { class: 'err-line' }, 'Paste a DNA sequence first.')); return; }
+      const good = recs.filter(r => r.x);
+      for (const r of recs) msg.appendChild(el('p', { class: r.bad ? 'err-line' : r.notes.length ? 'warn-line' : 'muted' }, el('b', {}, r.name), ': ', r.bad ? r.bad + '.' : fmtInt(r.dna.length) + ' nt, ' + fmtInt(r.x.codons) + ' codons, GC ' + (r.x.gc == null ? '–' : r.x.gc.toFixed(1) + '%') + (r.notes.length ? '. Note: ' + r.notes.join('; ') + '.' : '.')));
+      if (!good.length) return;
+      for (const r of good) { r.x.notes = r.notes; S.pasted = S.pasted.filter(y => y.f.name !== r.x.f.name); S.pasted.push(r.x); }
+      S.gene = good[0].x.uid;
+      showGene(); rerun();
+    });
+    const list = () => S.pasted.length ? el('p', { class: 'muted small' }, 'Pasted so far: ', ...S.pasted.flatMap((x, i) => [i ? ', ' : '', el('button', { class: 'link-btn', type: 'button', onclick: () => { S.gene = x.uid; showGene(); rerun(); } }, x.f.name)]), ' (kept until you load another genome).') : '';
+    pasteBox.append(
+      el('p', { class: 'small' }, 'Paste the coding sequence of a gene that is not in this genome (or a changed version of one: a mutant, a codon-optimised gene, a gene from another strain). GenOrbit counts its codons with this genome’s genetic code (table ' + code.table + ') and tests where it falls among the genome’s genes for every measure: amino acids (% of the protein), codon types by position, your codon patterns, RSCU, GC, ENC and CAI.'),
+      el('div', { class: 'cmp-paste-row' }, el('label', {}, 'Name', nameIn), use), ta, msg, list());
+  };
+  const labPaste = el('span', { class: 'cmp-paste-btn' }, pasteBtn);
   const labBText = el('span', {}, 'Group B'), labB = el('label', {}, labBText, selB);
   const showMode = () => {
     const gm = S.mode === 'gene';
-    labA.hidden = gm; labGene.hidden = !gm; geneNote.hidden = !gm;
+    labA.hidden = gm; labGene.hidden = !gm; geneNote.hidden = !gm; labPaste.hidden = !gm; if (!gm) pasteBox.hidden = true;
     labBText.textContent = gm ? 'Against' : 'Group B';
     selB.options[0].textContent = gm ? 'All other genes (the whole genome)' : 'All other genes';
     if (gm) showGene();
@@ -14219,7 +14442,7 @@ function cmpBlock(app) {
   };
   const modeBox = el('div', { class: 'cmp-mode', role: 'radiogroup', 'aria-label': 'What to compare' }, el('span', { class: 'small' }, 'Compare'),
     modeRadio('groups', 'two groups of genes'), modeRadio('gene', 'one gene against a group'));
-  const geneNeeded = () => el('p', { class: 'note-box' }, 'Choose the gene: type its name or locus tag in the Gene box, or open a gene on the map and press “Compare with other genes” in its Codon usage section.');
+  const geneNeeded = () => el('p', { class: 'note-box' }, 'Choose the gene: type its name or locus tag in the Gene box, open a gene on the map and press “Compare with other genes” in its Codon usage section, or press “Paste a sequence…” to test a sequence of your own.');
   const rerun = () => { if (S.view === 'scan' || S.view === 'charts') runScan(S.view === 'charts'); else runOne(); };
   const groups = () => cmpGroupsOf(app, defs, aVal(), selB.value);
   const scanFits = () => S.scan && S.scan.G.a === aVal() && S.scan.G.b === selB.value;
@@ -14801,12 +15024,13 @@ function cmpBlock(app) {
     el('p', { class: 'block-sub' }, 'Do two groups of genes differ in codon usage, composition or length? For example cell wall genes against all other genes, plasmid against chromosome genes, or one of your highlight sets. The Mann–Whitney test does not assume that the values follow a bell curve; Cliff’s delta says how big the difference is. Or take one gene and ask where it stands within a group (all other genes, the unclassified genes, …): is its value unusual?'),
     defs.length ? modeBox : '',
     defs.length ? el('div', { class: 'cmp-controls' },
-      labA, labGene, labB, el('label', {}, 'Measure', selM),
+      labA, labGene, labPaste, labB, el('label', {}, 'Measure', selM),
       el('div', { class: 'cmp-buttons' },
         el('button', { class: 'btn small primary', onclick: () => { S.backTo = null; runOne(); } }, 'Compare'),
         scanBtn,
         el('button', { class: 'btn small ghost', onclick: () => excel() }, 'Excel (.xlsx)'))) : el('p', { class: 'muted' }, 'No groups of protein-coding genes are available.'),
     defs.length ? geneNote : '',
+    defs.length ? pasteBox : '',
     defs.length ? picker : '',
     out);
   // a new CAI reference changes CAI values: work the shown result out again
@@ -19067,7 +19291,7 @@ function helpHTML() {
 <li>Type an NCBI accession or an organism name in the top bar and press <b>Load</b>. Assembly accessions (GCF_… / GCA_…) load every chromosome and plasmid; nucleotide accessions (NC_…, CP…) load single records. You can also open or drop GenBank, EMBL, FASTA and GFF3 files (also .gz).</li>
 <li>Explore the <b>Map</b>: the circular map on top, the linear browser below. Click a gene to open its details on the right. <b>Reset view</b> (top right of the circular map) brings back the whole, centred map. The button left of the tabs, or the <kbd>[</kbd> key, hides the left panel when you need more room.</li>
 <li>Run <b>Annotate with UniProt</b> (left panel, Analyses) to colour genes by COG category and to sharpen the cell wall and pathway assignments.</li>
-<li>Open <b>Pathways</b> and pick a pathway from the menu: cell wall (peptidoglycan) plus envelope, cell division, DNA replication, central carbon, energy, nucleotides, amino acids, lipids, secretion, motility, stress, signalling and gene expression. Each box lists the genes found for that step; click one to see them.</li>
+<li>Open <b>Pathways</b> and pick a pathway from the menu: cell wall (peptidoglycan) plus envelope, cell division, DNA replication, central carbon, energy, nucleotides, amino acids, lipids, secretion, motility, stress, signalling, gene expression, <b>tRNA and rRNA modification</b> (wobble U34, queuosine, position 37, the tRNA body, 16S and 23S rRNA, resistance methyltransferases) and <b>RNA processing and decay</b> (ribonucleases, the degradosome, helicases, Hfq and other RNA chaperones, small RNA genes). Steps are matched by the gene name in the genome file, the UniProt gene name or your own name, by EC number and product name, and (after Annotate with UniProt) by Pfam domains. Each box lists the genes found for that step; click one to see them.</li>
 <li><b>Find a sequence</b>: paste DNA or protein into the search box at the top, or use Analyses → <b>Find a DNA or protein sequence</b>. Short DNA (primers) is matched exactly or with a few mismatches; longer DNA and proteins are aligned, so related sequences are found too.</li>
 <li><b>Compare</b> adds a second genome, <b>Genes</b> has the full table and <b>Statistics</b> the numbers. <b>Export</b> makes publication figures (SVG stays editable), tables and sequences; <b>Session</b> saves everything, including your notes and highlight sets.</li>
 </ol>
@@ -19093,7 +19317,7 @@ function helpHTML() {
 <li><b>Statistics → Codon patterns</b>: type patterns such as <code>ANN, GCN, NNG</code> (as in CodoNex). Each gene gets the number and share of its codons that match, and the 12 codon types by position (ANN %, CNN % … NNT %) are available too: as columns in Genes (Columns → Your codon patterns / Codon types by position), as ranges in Filters, as measures in group tests, and in each gene's Codon usage section.</li>
 <li><b>Statistics → Codon adaptation index</b>: choose the reference genes (ribosomal-protein genes by default, all genes, one of your highlight sets, or the genes in the Genes table). The histogram shows the CAI of every gene; click a bar to list those genes. The codon-weight table shows which codons the reference genes prefer.</li>
 <li><b>Statistics</b> is split into sections (Overview, Codon usage, Codon patterns, CAI, Compare groups, Heat map); the tabs stay at the top while you scroll, and the last section you opened is remembered.</li>
-<li><b>Statistics → Compare groups</b>: e.g. cell wall genes against all other genes, plasmid against chromosome genes, or leading against lagging strand. <b>Compare</b> tests one measure, draws a box plot with the single genes as dots and lists the genes one by one. <b>Click a dot</b> to label its gene in the chart: a ring, its name (in the style chosen under Gene names) and its role (yours, else its cell wall role) above the box; click the dot or the label again to remove it. The <b>Label</b> boxes of the gene table do the same, also for genes of a group too large to show as dots. Under the chart, <b>A click labels the gene in</b> chooses <b>every chart</b> of the comparison (the page of charts too) or <b>that chart only</b>; with “that chart only”, clicking a gene labelled in every chart removes its label from that chart alone. The labels go into the SVG and PNG files, each chart with its own. <b>Test every measure</b> tests the kinds of measures ticked under <b>Measures to test</b> (Gene, Amino acids, Codon types by position, Your codon patterns, Codons (RSCU); “Choose single measures…” picks single ones). The <b>Effect</b> column says how big each difference is (Large, Medium, Small, Negligible), and rows that differ are shaded green, yellow, red or grey. Tick rows and press <b>Show charts</b> to see their box plots on one page; download them as one figure or as a zip of separate files (SVG or PNG).</li>
+<li><b>Statistics → Compare groups</b>: e.g. cell wall genes against all other genes, plasmid against chromosome genes, or leading against lagging strand. <b>Compare</b> tests one measure, draws a box plot with the single genes as dots and lists the genes one by one. In <b>one gene against a group</b>, <b>Paste a sequence…</b> takes a coding DNA sequence that is not in the genome (a mutant, a codon-optimised gene, a gene from another strain; plain or FASTA, several at once): GenOrbit counts its codons with the genome’s genetic code, warns about a missing start or stop codon, internal stops or a length that is not a multiple of 3, and tests it like a gene of the genome for every measure (amino acids, codon types, your codon patterns, RSCU, GC, ENC, CAI). Pasted sequences stay until another genome is loaded; they are not saved in the session. <b>Click a dot</b> to label its gene in the chart: a ring, its name (in the style chosen under Gene names) and its role (yours, else its cell wall role) above the box; click the dot or the label again to remove it. The <b>Label</b> boxes of the gene table do the same, also for genes of a group too large to show as dots. Under the chart, <b>A click labels the gene in</b> chooses <b>every chart</b> of the comparison (the page of charts too) or <b>that chart only</b>; with “that chart only”, clicking a gene labelled in every chart removes its label from that chart alone. The labels go into the SVG and PNG files, each chart with its own. <b>Test every measure</b> tests the kinds of measures ticked under <b>Measures to test</b> (Gene, Amino acids, Codon types by position, Your codon patterns, Codons (RSCU); “Choose single measures…” picks single ones). The <b>Effect</b> column says how big each difference is (Large, Medium, Small, Negligible), and rows that differ are shaded green, yellow, red or grey. Tick rows and press <b>Show charts</b> to see their box plots on one page; download them as one figure or as a zip of separate files (SVG or PNG).</li>
 <li><b>One gene against a group</b>: choose <b>Compare → one gene against a group</b>, type the gene's name or locus tag (or press <b>Compare with other genes</b> in a gene's Codon usage section), and pick the group: all other genes, <b>Unclassified</b> (genes with no cell wall role, pathway, highlight set or ribosomal-protein label), or any other group. For each measure GenOrbit gives the gene's value, the group's median, the share of the group below the gene, where it falls (top or bottom 5% or 1%, or the usual range), a robust z and a p-value; the box plot shows the gene as a line. The test is exact: if the gene were just one more member of the group, each of its n + 1 ranks would be equally likely, so p = 2 × the share of ranks at least as far out. One gene can never give p below 2/(n + 1), so compare it with a large group (a group of fewer than 40 genes cannot reach p below 0.05), and with many measures read where the gene falls as well as q.</li>
 <li><b>Gene by gene</b>: each gene gets a score against the other group, from −1 (lower than all of its genes) to +1 (higher than all of them). The average score of group A is exactly Cliff's delta, so the genes at the top of the list drive the difference. For several ticked measures the scores are shown as a heat map of genes × measures. <b>Cluster genes</b> puts genes with similar scores next to each other and draws a tree on the right (the shorter the branches that join two genes, the more alike they are); <b>Cluster measures</b> does the same for the columns, with the tree underneath. <b>Distance</b>: Euclidean groups genes with similar scores; correlation groups genes whose scores go up and down together across the measures, whatever their size (needs at least 3 measures). The Excel file has a sheet with the map in the order shown.</li>
 <li><b>Statistics → Heat map</b>: several groups at once (columns), each against one reference group, for every ticked measure (rows). Red = the group is higher, blue = lower; a dot = q below 0.05. Click a cell to open that comparison; download SVG, PNG or Excel. <b>Rows → clustered</b> and <b>Cluster the groups</b> put measures, or groups, with similar values next to each other, with a tree.</li>
@@ -20305,7 +20529,7 @@ class App {
   namesChanged(reclassify) {
     geneNamesChanged();
     this._namesVer = (this._namesVer || 0) + 1;
-    if (reclassify && this.genome) { classifyPG(this.genome); this.invalidateColors(); this.rebuildHighlights(); }
+    if (reclassify && this.genome) { classifyPG(this.genome); classifyPathways(this.genome); this.invalidateColors(); this.rebuildHighlights(); }
     this.labelsChanged();
     if (this.sel) this.details.showFeature(this.sel);
     this.updateDirty();
