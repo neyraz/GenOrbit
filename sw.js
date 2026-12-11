@@ -6,7 +6,7 @@
  * Each start asks the site for the newest GenOrbit.html first and uses the saved copy only when
  * there is no connection, so an updated GenOrbit.html on GitHub is used straight away.
  */
-const CACHE = 'genorbit-v1';
+const CACHE = 'genorbit-v3';
 const FILES = ['./GenOrbit.html', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './favicon-32.png'];
 
 self.addEventListener('install', event => {
